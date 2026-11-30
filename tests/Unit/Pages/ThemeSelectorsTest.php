@@ -71,8 +71,11 @@ final class ThemeSelectorsTest extends TestCase
     protected function tearDown(): void
     {
         if ($this->tmpThemes !== '' && is_dir($this->tmpThemes)) {
-            foreach (glob($this->tmpThemes . '/*.json') as $file) {
+            foreach ([...glob($this->tmpThemes . '/*/*.json'), ...glob($this->tmpThemes . '/*.json')] as $file) {
                 @unlink($file);
+            }
+            foreach (glob($this->tmpThemes . '/*', GLOB_ONLYDIR) as $sub) {
+                @rmdir($sub);
             }
             @rmdir($this->tmpThemes);
         }
@@ -145,5 +148,99 @@ final class ThemeSelectorsTest extends TestCase
 
         $this->assertSame('.add-to-cart', $selectors['addToCartButton']);
         $this->assertNotSame('', $page->lastThemeWarning, 'a named theme with no file must say so');
+    }
+
+    /** Writes Themes/<theme>/<version>.json, the overlay for one PrestaShop version. */
+    private function writeVersionFile(string $theme, string $version, array $selectors): string
+    {
+        $dir = $this->writeThemeFile($theme, []);
+        @mkdir($dir . '/' . $theme, 0777, true);
+        file_put_contents(
+            $dir . '/' . $theme . '/' . $version . '.json',
+            json_encode(['FrontOffice' => ['Product' => $selectors]])
+        );
+
+        return $dir;
+    }
+
+    public function testAVersionOverlayAppliesToItsPrestaShopVersion(): void
+    {
+        $dir = $this->writeThemeFile('hummingbird', ['addToCartButton' => '.latest']);
+        $this->writeVersionFile('hummingbird', '9.0', ['addToCartButton' => '.hb-0-2']);
+        file_put_contents($dir . '/hummingbird.json', json_encode(['FrontOffice' => ['Product' => ['addToCartButton' => '.latest']]]));
+
+        $page = new FakeThemePage(['THEME' => 'hummingbird', 'PS_VERSION' => '9.0.0'], ['addToCartButton' => '.add-to-cart']);
+        $page->themeDirs = [$dir];
+
+        $this->assertSame('.hb-0-2', $page->getSelectors()['addToCartButton']);
+    }
+
+    public function testAVersionOverlayIgnoresOtherPrestaShopVersions(): void
+    {
+        $dir = $this->writeVersionFile('hummingbird', '9.0', ['addToCartButton' => '.hb-0-2']);
+        file_put_contents($dir . '/hummingbird.json', json_encode(['FrontOffice' => ['Product' => ['addToCartButton' => '.latest']]]));
+
+        foreach (['9.2.0', '9.10.1', '10.0.0'] as $version) {
+            $page = new FakeThemePage(['THEME' => 'hummingbird', 'PS_VERSION' => $version], ['addToCartButton' => '.add-to-cart']);
+            $page->themeDirs = [$dir];
+
+            $this->assertSame('.latest', $page->getSelectors()['addToCartButton'], $version);
+        }
+    }
+
+    public function testAPreReleaseMatchesItsNumericVersion(): void
+    {
+        $dir = $this->writeVersionFile('hummingbird', '9.0', ['addToCartButton' => '.hb-0-2']);
+
+        $page = new FakeThemePage(['THEME' => 'hummingbird', 'PS_VERSION' => '9.0.0-rc.1'], ['addToCartButton' => '.add-to-cart']);
+        $page->themeDirs = [$dir];
+
+        $this->assertSame('.hb-0-2', $page->getSelectors()['addToCartButton']);
+    }
+
+    public function testTheMostSpecificVersionOverlayWins(): void
+    {
+        $dir = $this->writeVersionFile('hummingbird', '9', ['addToCartButton' => '.major', 'modalTitle' => '.major-modal']);
+        $this->writeVersionFile('hummingbird', '9.0', ['addToCartButton' => '.minor']);
+        $this->writeVersionFile('hummingbird', '9.0.1', ['addToCartButton' => '.patch']);
+
+        $page = new FakeThemePage(['THEME' => 'hummingbird', 'PS_VERSION' => '9.0.1'], ['addToCartButton' => '.add-to-cart']);
+        $page->themeDirs = [$dir];
+        $selectors = $page->getSelectors();
+
+        $this->assertSame('.patch', $selectors['addToCartButton']);
+        $this->assertSame('.major-modal', $selectors['modalTitle']);
+    }
+
+    public function testAProjectThemeFileBeatsTheLibraryVersionOverlay(): void
+    {
+        $libraryDir = $this->writeVersionFile('hummingbird', '9.0', ['addToCartButton' => '.library-9-0']);
+
+        $projectDir = sys_get_temp_dir() . '/pf-themes-project-' . bin2hex(random_bytes(6));
+        mkdir($projectDir, 0777, true);
+        file_put_contents(
+            $projectDir . '/hummingbird.json',
+            json_encode(['FrontOffice' => ['Product' => ['addToCartButton' => '.from-project']]])
+        );
+
+        $page = new FakeThemePage(['THEME' => 'hummingbird', 'PS_VERSION' => '9.0.0'], ['addToCartButton' => '.add-to-cart']);
+        $page->themeDirs = [$libraryDir, $projectDir];
+
+        $this->assertSame('.from-project', $page->getSelectors()['addToCartButton']);
+
+        @unlink($projectDir . '/hummingbird.json');
+        @rmdir($projectDir);
+    }
+
+    public function testAVersionOverlayAloneCountsAsAThemeFile(): void
+    {
+        $dir = $this->writeVersionFile('hummingbird', '9.0', ['addToCartButton' => '.hb-0-2']);
+        @unlink($dir . '/hummingbird.json');
+
+        $page = new FakeThemePage(['THEME' => 'hummingbird', 'PS_VERSION' => '9.0.0'], ['addToCartButton' => '.add-to-cart']);
+        $page->themeDirs = [$dir];
+        $page->getSelectors();
+
+        $this->assertSame('', $page->lastThemeWarning);
     }
 }

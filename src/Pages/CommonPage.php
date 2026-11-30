@@ -293,18 +293,19 @@ class CommonPage
         $catalogs = [];
 
         foreach ($directories as $dir) {
-            $path = rtrim($dir, '/') . '/' . $theme . '.json';
-            if (!file_exists($path)) {
-                continue;
-            }
+            foreach ($this->themeFiles(rtrim($dir, '/'), $theme) as $path) {
+                if (!file_exists($path)) {
+                    continue;
+                }
 
-            $found = true;
-            $decoded = json_decode(file_get_contents($path), true);
-            if (!is_array($decoded)) {
-                continue;
-            }
+                $found = true;
+                $decoded = json_decode(file_get_contents($path), true);
+                if (!is_array($decoded)) {
+                    continue;
+                }
 
-            $catalogs[] = $decoded;
+                $catalogs[] = $decoded;
+            }
         }
 
         // Least specific first: a block declared on an ancestor page applies to
@@ -325,6 +326,42 @@ class CommonPage
         }
 
         return $selectors;
+    }
+
+    /**
+     * The selector files of one theme in one directory, least specific first:
+     * <theme>.json, then <theme>/<major>.json, <theme>/<major.minor>.json and
+     * <theme>/<major.minor.patch>.json for the shop's PrestaShop version.
+     *
+     * A theme's markup changes between the releases bundled with PrestaShop
+     * (Hummingbird 0.2.0 on 9.0, a reworked one on 9.2). <theme>.json holds the
+     * latest markup; a version file only restates the selectors that version
+     * renders differently. Each selector stays the exact one measured on its
+     * version, instead of a union that would match either markup and hide
+     * which one the shop really runs. Keyed on PS_VERSION because that is the
+     * version the library already requires and resolves its page classes on;
+     * a shop running a non-bundled release of a theme corrects it in its own
+     * Themes/ directory, which is read after the library's.
+     *
+     * @return array<int, string>
+     */
+    protected function themeFiles(string $dir, string $theme): array
+    {
+        $files = [$dir . '/' . $theme . '.json'];
+
+        $version = $this->globals['PS_VERSION'] ?? '';
+        // "9.0.0-rc.1" is a 9.0.0: only the numeric release counts.
+        if (!is_string($version) || !preg_match('/^\d+(?:\.\d+)*/', $version, $match)) {
+            return $files;
+        }
+
+        $parts = [];
+        foreach (array_slice(explode('.', $match[0]), 0, 3) as $part) {
+            $parts[] = $part;
+            $files[] = $dir . '/' . $theme . '/' . implode('.', $parts) . '.json';
+        }
+
+        return $files;
     }
 
     /**
