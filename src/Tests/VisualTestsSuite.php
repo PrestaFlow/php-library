@@ -286,7 +286,10 @@ abstract class VisualTestsSuite extends TestsSuite
             'maxDiffPixels' => self::DEFAULT_MAX_DIFF_PIXELS,
             'excludeDevices' => [], 'masks' => [],
             'menu' => null, 'auth' => true, 'hide' => [],
+            'imagesTimeout' => null,
         ], $cp);
+        // Attente des images avant la capture (ms) : null = CommonPage::visualImagesTimeout().
+        $cp['imagesTimeout'] = is_numeric($cp['imagesTimeout']) ? max(0, (int) $cp['imagesTimeout']) : null;
         $cp['auth'] = (bool) $cp['auth'];
         $cp['hide'] = array_values(array_filter(array_map('trim', array_filter((array) $cp['hide'], 'is_string')), static fn (string $s) => $s !== ''));
         $cp['threshold'] = $hasThreshold ? max(0.5, min(1.0, (float) $cp['threshold'])) : null;
@@ -403,9 +406,7 @@ abstract class VisualTestsSuite extends TestsSuite
                 // d'abord, partent bien sans session (racine du BO = page de connexion).
                 $target = ($cp['auth'] ? 'in' : 'out').'|'.($cp['menu'] ?? '');
                 $this->it($title, function () use ($page, $login, $cp, $target, $scope) {
-                    if (Expect::$latestWarning === self::UNSTABLE_WARNING) {
-                        Expect::setWarning('');
-                    }
+                    self::clearCaptureWarning();
 
                     $sameTarget = $this->lastVisualUrl === $target;
                     $this->lastVisualUrl = null; // invalidé tant que ce checkpoint n'a pas abouti
@@ -441,9 +442,7 @@ abstract class VisualTestsSuite extends TestsSuite
             $this->it($title, function () use ($page, $cp, $url, $scope) {
                 // Un avertissement de stabilisation ne concerne que son propre checkpoint
                 // (Expect::$latestWarning est global et persistant).
-                if (Expect::$latestWarning === self::UNSTABLE_WARNING) {
-                    Expect::setWarning('');
-                }
+                self::clearCaptureWarning();
 
                 $sameUrl = $this->lastVisualUrl === $url;
                 $this->lastVisualUrl = null; // invalidé tant que ce checkpoint n'a pas abouti
@@ -602,7 +601,23 @@ abstract class VisualTestsSuite extends TestsSuite
             $cp['maxDiffPixels'],
             $cp['hide'],
             $this->freezesTransitions(),
+            $cp['imagesTimeout'],
         );
+    }
+
+    /**
+     * Efface l'avertissement laissé par la capture précédente (stabilisation,
+     * images) : Expect::$latestWarning est global et persistant, et un
+     * avertissement de capture ne concerne que son propre checkpoint. Protégé :
+     * appelé depuis les étapes, que run() lie à la sous-classe concrète.
+     */
+    protected static function clearCaptureWarning(): void
+    {
+        $warning = (string) Expect::$latestWarning;
+        if (str_starts_with($warning, self::UNSTABLE_WARNING)
+            || str_starts_with($warning, \PrestaFlow\Library\Pages\CommonPage::IMAGES_WARNING_PREFIX)) {
+            Expect::setWarning('');
+        }
     }
 
     /** Connexion unique au back-office avant le premier checkpoint connecté ; une erreur est rejouée sans nouvel essai. */
