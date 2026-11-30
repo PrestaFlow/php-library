@@ -29,7 +29,9 @@ class Page extends BasePage
             'productAddToWishlist' => '#js-product-list .products div:nth-child(${index}) article button.wishlist-button-add',
             'wishlistModal' => '.wishlist-add-to .wishlist-modal.show',
             'wishlistModalListItem' => '.wishlist-add-to .wishlist-modal.show ul.wishlist-list li.wishlist-list-item:nth-child(1)',
-            'wishlistToast' => '.wishlist-toast .wishlist-toast-text',
+            // The toast node is always rendered (display: block, opacity 0)
+            // and keeps its previous text: only `.isActive` means "shown now".
+            'wishlistToast' => '.wishlist-toast.isActive .wishlist-toast-text',
         ];
     }
 
