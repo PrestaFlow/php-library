@@ -41,6 +41,25 @@ class CommonPage
      */
     public const VISUAL_ELEMENT_TIMEOUT_MS = 10000;
 
+    /**
+     * Attente maximale des images (et polices) de la zone capturée, juste avant
+     * chaque capture visuelle : waitForVisualImages(). Au-delà, la capture part
+     * quand même, avec un avertissement sur le test. Surcharge :
+     * PRESTAFLOW_VISUAL_IMAGES_TIMEOUT (ms, 0 = pas d'attente), ou le paramètre
+     * $imagesTimeoutMs de visualCheckpoint() (clé `imagesTimeout` d'un
+     * checkpoint de VisualTestsSuite).
+     */
+    public const DEFAULT_VISUAL_IMAGES_TIMEOUT_MS = 5000;
+
+    /** Plafond de l'attente des images, quelle que soit la configuration. */
+    public const MAX_VISUAL_IMAGES_TIMEOUT_MS = 60000;
+
+    /** Début de l'avertissement posé quand des images manquent à l'échéance. */
+    public const IMAGES_WARNING_PREFIX = 'Images non chargées';
+
+    /** Lectures du viewport avant de se rabattre sur la taille configurée (getViewportSize()). */
+    private const VIEWPORT_READ_ATTEMPTS = 3;
+
     protected $customs = [
         'selectors' => [],
         'messages' => [],
@@ -605,6 +624,26 @@ class CommonPage
         }
     }
 
+    /**
+     * Attente des images de la zone, avertissement éventuel sur le test, puis
+     * nouveau gel des animations : une image arrivée pendant l'attente peut en
+     * lancer (fondu d'un lazyload), comme le défilement de la pleine page
+     * (en-tête collant).
+     */
+    private function prepareVisualImages(string $zone, ?string $selector, ?int $timeoutMs): ?array
+    {
+        $report = $this->waitForVisualImages($zone, $selector, $timeoutMs);
+        if ($report === null) {
+            return null;
+        }
+        if ($report['warning'] !== null) {
+            self::addVisualWarning($report['warning']);
+        }
+        $this->settleAnimations();
+
+        return $report;
+    }
+
     /** Gel des transitions et animations CSS pendant la capture (mise en page du menu BO 9.x). */
     private const FREEZE_CSS = '*, *::before, *::after { transition: none !important; animation: none !important; }';
 
@@ -760,26 +799,175 @@ class CommonPage
     }
 
     /**
-     * Best-effort : dimensions du viewport courant via le navigateur. `null`
-     * pour un des deux (ou les deux) si l'info n'est pas disponible (page
-     * absente, evaluate en échec, etc.) — VisualTag::resolve() remplace
-     * les segments manquants par un jeton filename-safe.
+     * Délai d'attente des images avant une capture : $override s'il est donné,
+     * sinon PRESTAFLOW_VISUAL_IMAGES_TIMEOUT (ms) s'il est numérique, sinon
+     * DEFAULT_VISUAL_IMAGES_TIMEOUT_MS. Borné à 0..MAX_VISUAL_IMAGES_TIMEOUT_MS ;
+     * 0 = pas d'attente.
+     */
+    public static function visualImagesTimeout(?int $override = null): int
+    {
+        $value = $override;
+        if ($value === null) {
+            $raw = \PrestaFlow\Library\Utils\Env::get('PRESTAFLOW_VISUAL_IMAGES_TIMEOUT');
+            $raw = is_scalar($raw) ? trim((string) $raw) : '';
+            $value = $raw !== '' && is_numeric($raw) ? (int) $raw : self::DEFAULT_VISUAL_IMAGES_TIMEOUT_MS;
+        }
+
+        return max(0, min(self::MAX_VISUAL_IMAGES_TIMEOUT_MS, $value));
+    }
+
+    /**
+     * Attend, juste avant une capture, que les images de la zone capturée soient
+     * chargées et décodées, puis les polices (PageScripts::WAIT_FOR_IMAGES :
+     * images `<img>` visibles, chargement différé forcé en pleine page et pour
+     * un élément, images de fond CSS). Ne lève jamais : à l'échéance, ou si le
+     * script échoue, le rapport porte un avertissement et la capture part quand
+     * même. Une image en erreur définitive (404) ne fait pas attendre.
+     *
+     * @param string      $zone     'viewport', 'full' ou 'element'
+     * @param string|null $selector sélecteur de l'élément capturé (zone 'element')
+     *
+     * @return array{timedOut: bool, waitedMs: int, images: int, backgrounds: int, pending: int, pendingSources: list<string>, failed: int, failedSources: list<string>, fonts: bool, scrolled: bool, error: ?string, timeoutMs: int, warning: ?string}|null
+     *         null si l'attente est désactivée (délai 0)
+     */
+    public function waitForVisualImages(string $zone = 'viewport', ?string $selector = null, ?int $timeoutMs = null): ?array
+    {
+        $timeoutMs = self::visualImagesTimeout($timeoutMs);
+        if ($timeoutMs === 0) {
+            return null;
+        }
+
+        $raw = null;
+        $error = null;
+        try {
+            $raw = $this->getPage()->evaluate(sprintf(
+                '(%s)(%d, %s, %s)',
+                \PrestaFlow\Library\Visual\PageScripts::WAIT_FOR_IMAGES,
+                $timeoutMs,
+                json_encode($zone, JSON_THROW_ON_ERROR),
+                json_encode($selector, JSON_THROW_ON_ERROR)
+            ))->getReturnValue($timeoutMs + 5000);
+        } catch (\Throwable $e) {
+            // page occupée, navigation en cours, délai CDP : la capture part quand même
+            $error = $e->getMessage() !== '' ? $e->getMessage() : get_class($e);
+        }
+
+        $report = self::imagesReport($raw, $timeoutMs, $error);
+        $report['warning'] = self::imagesWarning($report);
+
+        return $report;
+    }
+
+    /**
+     * Rapport normalisé du script d'attente (chaîne JSON). Une valeur
+     * inexploitable donne un rapport neutre (rien en attente), sauf $error.
+     *
+     * @return array{timedOut: bool, waitedMs: int, images: int, backgrounds: int, pending: int, pendingSources: list<string>, failed: int, failedSources: list<string>, fonts: bool, scrolled: bool, error: ?string, timeoutMs: int}
+     */
+    public static function imagesReport(mixed $raw, int $timeoutMs, ?string $error = null): array
+    {
+        $data = is_string($raw) ? json_decode($raw, true) : null;
+        $data = is_array($data) ? $data : [];
+        $list = static fn ($v): array => is_array($v) ? array_values(array_map('strval', array_filter($v, 'is_scalar'))) : [];
+        $scriptError = isset($data['error']) && is_scalar($data['error']) ? (string) $data['error'] : null;
+
+        return [
+            'timedOut' => (bool) ($data['timedOut'] ?? false),
+            'waitedMs' => (int) ($data['waitedMs'] ?? 0),
+            'images' => (int) ($data['images'] ?? 0),
+            'backgrounds' => (int) ($data['backgrounds'] ?? 0),
+            'pending' => (int) ($data['pending'] ?? 0),
+            'pendingSources' => $list($data['pendingSources'] ?? []),
+            'failed' => (int) ($data['failed'] ?? 0),
+            'failedSources' => $list($data['failedSources'] ?? []),
+            'fonts' => (bool) ($data['fonts'] ?? true),
+            'scrolled' => (bool) ($data['scrolled'] ?? false),
+            'error' => $error ?? $scriptError,
+            'timeoutMs' => $timeoutMs,
+        ];
+    }
+
+    /**
+     * Avertissement du test pour un rapport d'attente des images : null si tout
+     * est prêt. Les images en erreur définitive (404) ne déclenchent rien : elles
+     * sont rendues telles quelles, et l'écart visuel le dira.
+     */
+    public static function imagesWarning(array $report): ?string
+    {
+        $seconds = rtrim(rtrim(number_format(((int) ($report['timeoutMs'] ?? 0)) / 1000, 1, ',', ''), '0'), ',');
+        if (!empty($report['error'])) {
+            return sprintf('%s : attente interrompue (%s), capture prise quand même.', self::IMAGES_WARNING_PREFIX, (string) $report['error']);
+        }
+
+        $pending = (int) ($report['pending'] ?? 0);
+        $fonts = (bool) ($report['fonts'] ?? true);
+        if (empty($report['timedOut']) && $pending === 0 && $fonts) {
+            return null;
+        }
+
+        $parts = [];
+        if ($pending > 0) {
+            $sources = array_slice((array) ($report['pendingSources'] ?? []), 0, 3);
+            $parts[] = sprintf('%d en attente%s', $pending, $sources !== [] ? ' : '.implode(', ', $sources).($pending > count($sources) ? '…' : '') : '');
+        }
+        if (!$fonts) {
+            $parts[] = 'polices en attente';
+        }
+
+        return sprintf('%s après %s s (%s), capture prise quand même.', self::IMAGES_WARNING_PREFIX, $seconds, $parts !== [] ? implode(' ; ', $parts) : 'délai dépassé');
+    }
+
+    /**
+     * Ajoute un avertissement de capture à celui du test (Expect::$latestWarning
+     * n'en porte qu'un) sans le dupliquer.
+     */
+    public static function addVisualWarning(string $warning): void
+    {
+        $current = (string) Expect::$latestWarning;
+        if ($current === '') {
+            Expect::setWarning($warning);
+        } elseif (!str_contains($current, $warning)) {
+            Expect::setWarning($current.' '.$warning);
+        }
+    }
+
+    /**
+     * Dimensions du viewport courant (window.innerWidth / innerHeight), pour le
+     * tag auto. Lecture retentée (VIEWPORT_READ_ATTEMPTS) : juste après une
+     * stabilisation expirée, la page peut encore naviguer ou être occupée, et
+     * l'évaluation échoue (contexte détruit, délai CDP). Une valeur nulle ou à 0
+     * est inexploitable (document pas encore mis en page) : à défaut de mieux,
+     * la taille configurée du navigateur (TestsSuite::browserOptions(), celle
+     * que reçoit chaque page), plutôt qu'un tag `0x0` qui créerait en silence
+     * une référence orpheline à chaque échec de lecture.
      *
      * @return array{0: ?int, 1: ?int} [width, height]
      */
     private function getViewportSize(): array
     {
-        try {
-            $value = $this->getPage()->evaluate(
-                '(function(){return [window.innerWidth, window.innerHeight];})()'
-            )->getReturnValue();
+        for ($attempt = 1; $attempt <= self::VIEWPORT_READ_ATTEMPTS; $attempt++) {
+            try {
+                $value = $this->getPage()->evaluate(
+                    '(function(){return [window.innerWidth, window.innerHeight];})()'
+                )->getReturnValue();
 
-            if (is_array($value) && count($value) === 2) {
-                return [
-                    $value[0] !== null ? (int) $value[0] : null,
-                    $value[1] !== null ? (int) $value[1] : null,
-                ];
+                if (is_array($value) && count($value) === 2
+                    && is_numeric($value[0]) && is_numeric($value[1])
+                    && (int) $value[0] > 0 && (int) $value[1] > 0) {
+                    return [(int) $value[0], (int) $value[1]];
+                }
+            } catch (\Throwable $e) {
+                // page occupée ou en navigation : nouvel essai
             }
+            if ($attempt < self::VIEWPORT_READ_ATTEMPTS) {
+                usleep(250000);
+            }
+        }
+
+        try {
+            [$width, $height] = \PrestaFlow\Library\Tests\TestsSuite::browserOptions()['windowSize'];
+
+            return [(int) $width ?: null, (int) $height ?: null];
         } catch (\Throwable $e) {
             // best-effort : le tag auto retombera sur des jetons filename-safe
         }
@@ -839,8 +1027,15 @@ class CommonPage
      * après la capture, y compris en cas d'échec.
      * $freezeTransitions : coupe les transitions/animations CSS avant le
      * réglage des animations (menu animé du BO). Styles retirés après la capture.
+     *
+     * Juste avant chaque capture, les images de la zone capturée (et les
+     * polices) sont attendues : waitForVisualImages(), $imagesTimeoutMs au plus
+     * (null = visualImagesTimeout(), 5 s par défaut ; 0 = pas d'attente). À
+     * l'échéance, la capture part quand même et le test porte un avertissement
+     * (IMAGES_WARNING_PREFIX) ; le rapport est gardé dans le résultat visuel
+     * brut (clé `images`), hors du bloc results.json.
      */
-    public function visualCheckpoint(string $name, ?string $selector = null, ?float $threshold = null, bool $fullPage = true, string $tag = 'auto', array $masks = [], ?int $maxDiffPixels = null, array $hide = [], bool $freezeTransitions = false): void
+    public function visualCheckpoint(string $name, ?string $selector = null, ?float $threshold = null, bool $fullPage = true, string $tag = 'auto', array $masks = [], ?int $maxDiffPixels = null, array $hide = [], bool $freezeTransitions = false, ?int $imagesTimeoutMs = null): void
     {
         $legacyRatio = $threshold !== null && $maxDiffPixels === null;
         $budget = $legacyRatio ? null : max(0, $maxDiffPixels ?? self::DEFAULT_MAX_DIFF_PIXELS);
@@ -867,6 +1062,7 @@ class CommonPage
         $refPath = \PrestaFlow\Library\Utils\Screenshots::referencePath($file, create: true);
 
         $page = $this->getPage();
+        $images = null;
 
         if ($freezeTransitions) {
             // Avant le gel des animations : la capture pleine page déclenche elle-même
@@ -886,6 +1082,8 @@ class CommonPage
             }
             if ($selector !== null) {
                 $this->waitForVisualElement($selector);
+                // Avant la boîte : une image qui finit de charger change la mise en page.
+                $images = $this->prepareVisualImages('element', $selector, $imagesTimeoutMs);
                 $node = $page->dom()->querySelector($selector);
                 if ($node === null) {
                     throw new \RuntimeException("visualCheckpoint : sélecteur introuvable « {$selector} »");
@@ -911,6 +1109,7 @@ class CommonPage
                     'format' => 'png',
                 ])->saveToFile($actualPath, self::SCREENSHOT_TIMEOUT_MS);
             } elseif ($fullPage) {
+                $images = $this->prepareVisualImages('full', null, $imagesTimeoutMs);
                 $origin = [0, 0];
                 $page->screenshot([
                     'captureBeyondViewport' => true,
@@ -919,6 +1118,7 @@ class CommonPage
                 ])->saveToFile($actualPath, self::SCREENSHOT_TIMEOUT_MS);
             } else {
                 // Viewport seul : hauteur fixe (fenêtre), indépendante du total de la page.
+                $images = $this->prepareVisualImages('viewport', null, $imagesTimeoutMs);
                 [$sx, $sy] = $this->getScrollOffset();
                 $origin = [(int) round($sx), (int) round($sy)];
                 $page->screenshot(['format' => 'png'])->saveToFile($actualPath, self::SCREENSHOT_TIMEOUT_MS);
@@ -956,6 +1156,7 @@ class CommonPage
                 'reference' => $refPath, 'actual' => $actualPath, 'diff' => null,
                 'origin' => $origin,
                 'updated' => $hadReference,
+                'images' => $images,
             ]);
             \PrestaFlow\Library\Expects\Expect::that(true)->isTheSameAs(true);
             return;
@@ -973,6 +1174,7 @@ class CommonPage
             'changed_pixels' => $result->changedPixels, 'total_pixels' => $result->totalPixels, 'max_diff_pixels' => $budget,
             'reference' => $refPath, 'actual' => $actualPath, 'diff' => $diffPath,
             'origin' => $origin,
+            'images' => $images,
         ]);
 
         if ($status === 'fail') {
