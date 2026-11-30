@@ -25,6 +25,188 @@ final class PageScripts
         . "})";
 
     /**
+     * Attente des images de la zone capturée, juste avant une capture visuelle
+     * (CommonPage::waitForVisualImages()). Fonction asynchrone à appeler avec
+     * (TIMEOUT ms, ZONE 'viewport' | 'full' | 'element', SÉLECTEUR ou null) ;
+     * la promesse se résout toujours, au plus tard à l'échéance, en une chaîne
+     * JSON : {timedOut, waitedMs, images, backgrounds, pending, pendingSources,
+     * failed, failedSources, fonts, scrolled}.
+     *
+     * Zone : le viewport, la page entière ('full') ou la boîte de l'élément
+     * (sélecteur introuvable : le viewport). Sont ignorées les images sans boîte
+     * de rendu ou en visibility: hidden, celles hors de la zone et celles sans
+     * source (`<img data-src>` jamais remplacé).
+     *
+     * Chargement différé, zones 'full' et 'element' : `loading="lazy"` passe en
+     * `eager` dans la zone, puis la zone est parcourue par défilement (pas d'un
+     * viewport, la moitié du délai au plus, 15 000 px au plus) pour déclencher
+     * les bibliothèques à `data-src` (IntersectionObserver, lazysizes), et le
+     * défilement d'origine est rétabli (`behavior: 'instant'` : un
+     * `scroll-behavior: smooth` du thème n'anime pas).
+     *
+     * Une image est prête quand elle est chargée ET décodée (`img.decode()`).
+     * Erreur définitive (404, image corrompue) : `complete` vaut true mais
+     * `naturalWidth` 0, et decode() rejette ; elle est comptée en échec, sans
+     * attendre l'échéance. Un SVG sans dimensions intrinsèques (naturalWidth 0
+     * lui aussi) décode sans erreur : prêt. Images de fond CSS des éléments
+     * visibles de la zone (et de leurs ::before / ::after) : préchargées avec
+     * `new Image()`, servies par le cache si déjà chargées. Puis les polices
+     * (`document.fonts.status === 'loaded'`, `document.fonts.ready` attendu
+     * sinon), et deux images d'animation (100 ms au plus, un onglet en
+     * arrière-plan n'en produit pas). Une boîte 0×0 (image en chargement sans
+     * dimensions) compte pour 1 px dans le test d'intersection avec la zone.
+     */
+    public const WAIT_FOR_IMAGES = <<<'JS'
+(async function (TIMEOUT, ZONE, SELECTOR) {
+  var start = Date.now();
+  var deadline = start + Math.max(0, TIMEOUT);
+  var left = function () { return Math.max(0, deadline - Date.now()); };
+  var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, Math.max(0, ms)); }); };
+  var tick = function () {
+    return Promise.race([
+      new Promise(function (r) { requestAnimationFrame(function () { requestAnimationFrame(function () { r(); }); }); }),
+      sleep(100)
+    ]);
+  };
+  var scrollTo = function (x, y) {
+    try { window.scrollTo({ left: x, top: y, behavior: 'instant' }); } catch (e) { window.scrollTo(x, y); }
+  };
+  var short = function (url) {
+    var s = String(url || '');
+    if (s.indexOf('data:') === 0) { return 'data:…'; }
+    s = s.split('#')[0].split('?')[0];
+    s = s.substring(s.lastIndexOf('/') + 1) || s;
+    return s.length > 60 ? s.substring(0, 57) + '…' : s;
+  };
+  var report = { timedOut: false, waitedMs: 0, images: 0, backgrounds: 0, pending: 0, pendingSources: [], failed: 0, failedSources: [], fonts: true, scrolled: false };
+  try {
+    var doc = document.documentElement;
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var sx0 = window.scrollX, sy0 = window.scrollY;
+    var region = { x: sx0, y: sy0, w: vw, h: vh };
+    if (ZONE === 'full') {
+      region = { x: 0, y: 0, w: Math.max(doc.scrollWidth, vw), h: Math.max(doc.scrollHeight, vh) };
+    } else if (ZONE === 'element' && SELECTOR) {
+      var target = null;
+      try { target = document.querySelector(SELECTOR); } catch (e) { target = null; }
+      if (target) {
+        var tr = target.getBoundingClientRect();
+        region = { x: tr.left + sx0, y: tr.top + sy0, w: tr.width, h: tr.height };
+      }
+    }
+    // une image en chargement sans dimensions a une boîte 0×0 : comptée 1 px pour l'intersection
+    var inRegion = function (r) {
+      var sx = window.scrollX, sy = window.scrollY;
+      var x = r.left + sx, y = r.top + sy;
+      return x < region.x + region.w && x + Math.max(1, r.width) > region.x && y < region.y + region.h && y + Math.max(1, r.height) > region.y;
+    };
+    var rendered = function (el) {
+      if (el.getClientRects().length === 0) { return false; }
+      return getComputedStyle(el).visibility !== 'hidden';
+    };
+
+    if (ZONE === 'full' || ZONE === 'element') {
+      Array.prototype.forEach.call(document.images, function (img) {
+        if (img.loading === 'lazy' && rendered(img) && inRegion(img.getBoundingClientRect())) {
+          img.loading = 'eager';
+        }
+      });
+      var top = Math.max(0, region.y), bottom = Math.min(region.y + region.h, top + 15000);
+      if (bottom > sy0 + vh || top < sy0) {
+        report.scrolled = true;
+        var scrollDeadline = start + Math.max(0, TIMEOUT) / 2;
+        for (var y = top; y < bottom && Date.now() < scrollDeadline; y += Math.max(200, vh)) {
+          scrollTo(sx0, y);
+          await tick();
+          await sleep(50);
+        }
+        scrollTo(sx0, sy0);
+        await tick();
+      }
+    }
+
+    var waits = [];
+    var settle = function (img, url) {
+      var state = { done: false, ok: true, url: url };
+      state.promise = new Promise(function (resolve) {
+        var finish = function (ok) { if (!state.done) { state.done = true; state.ok = ok; resolve(); } };
+        var viaDecode = function () {
+          if (!img.decode) { finish(img.naturalWidth > 0); return; }
+          img.decode().then(function () { finish(true); }, function () { finish(img.naturalWidth > 0); });
+        };
+        if (img.complete) { viaDecode(); return; }
+        img.addEventListener('load', viaDecode, { once: true });
+        img.addEventListener('error', function () { finish(false); }, { once: true });
+        if (img.complete) { viaDecode(); }
+      });
+      waits.push(state);
+    };
+
+    Array.prototype.forEach.call(document.images, function (img) {
+      if (!rendered(img) || !inRegion(img.getBoundingClientRect())) { return; }
+      if (img.complete && img.naturalWidth === 0 && !img.currentSrc && !img.getAttribute('src')) { return; }
+      report.images++;
+      settle(img, img.currentSrc || img.src);
+    });
+
+    var seen = {}, budget = 3000, bgCount = 0;
+    var elements = document.body ? document.body.getElementsByTagName('*') : [];
+    for (var i = 0; i < elements.length && budget > 0 && bgCount < 150; i++) {
+      var el = elements[i];
+      budget--;
+      var cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') { continue; }
+      var sources = [cs.backgroundImage];
+      try { sources.push(getComputedStyle(el, '::before').backgroundImage, getComputedStyle(el, '::after').backgroundImage); } catch (e) {}
+      var urls = [];
+      sources.forEach(function (bg) {
+        if (!bg || bg === 'none' || bg.indexOf('url(') === -1) { return; }
+        var re = /url\(\s*(['"]?)(.*?)\1\s*\)/g, m;
+        while ((m = re.exec(bg)) !== null) { if (m[2] && !seen[m[2]]) { urls.push(m[2]); } }
+      });
+      if (urls.length === 0 || el.getClientRects().length === 0 || !inRegion(el.getBoundingClientRect())) { continue; }
+      urls.forEach(function (url) {
+        if (seen[url] || bgCount >= 150) { return; }
+        seen[url] = true;
+        bgCount++;
+        var probe = new Image();
+        probe.src = url;
+        settle(probe, url);
+      });
+    }
+    report.backgrounds = bgCount;
+
+    await Promise.race([Promise.all(waits.map(function (w) { return w.promise; })), sleep(left())]);
+
+    // document.fonts.ready attend aussi la fin du chargement du document (une image
+    // bloquée hors zone le retiendrait) : le statut des polices suffit quand il est 'loaded'
+    if (document.fonts && document.fonts.status !== 'loaded') {
+      while (document.fonts.status !== 'loaded' && left() > 0) {
+        await Promise.race([document.fonts.ready, sleep(Math.min(50, left()))]);
+      }
+      report.fonts = document.fonts.status === 'loaded';
+    }
+
+    waits.forEach(function (w) {
+      if (!w.done) {
+        report.pending++;
+        if (report.pendingSources.length < 5) { report.pendingSources.push(short(w.url)); }
+      } else if (!w.ok) {
+        report.failed++;
+        if (report.failedSources.length < 5) { report.failedSources.push(short(w.url)); }
+      }
+    });
+    report.timedOut = report.pending > 0 || !report.fonts;
+    await tick();
+  } catch (e) {
+    report.error = String(e && e.message ? e.message : e);
+  }
+  report.waitedMs = Date.now() - start;
+  return JSON.stringify(report);
+})
+JS;
+
+    /**
      * Fige les animations comme Playwright (`animations: 'disabled'`) : finie →
      * état final, infinie → annulée (état de départ). IIFE sans valeur de retour.
      */

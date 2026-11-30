@@ -3,7 +3,10 @@
         "_common": {
             "desktopLogo": ".header-bottom__logo",
             "userInfoLink": ".ps-customersignin",
-            "accountLink": ".ps-customersignin a[href*=\"my-account\"]"
+            "accountLink": ".ps-customersignin a[href*=\"my-account\"]",
+            "newsletterEmail": ".email-subscription input[name=\"email\"]",
+            "newsletterSubmit": ".email-subscription [name=\"submitNewsletter\"]",
+            "newsletterAlert": ".email-subscription .alert"
         },
         "Home": {
             "homePageSection": "#content.page-content--home",
@@ -16,7 +19,8 @@
         },
         "Listing": {
             "productArticle": "#js-product-list .products article:nth-child(${index})",
-            "productArticleLink": "#js-product-list .products article:nth-child(${index}) a.product-miniature__title"
+            "productArticleLink": "#js-product-list .products article:nth-child(${index}) a.product-miniature__title",
+            "productAddToWishlist": "#js-product-list .products article:nth-child(${index}) .wishlist-button-add"
         },
         "Category": {
             "productArticle": "#js-product-list .products article:nth-child(${index})",
