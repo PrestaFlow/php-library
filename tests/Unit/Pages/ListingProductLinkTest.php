@@ -18,8 +18,10 @@ final class ListingProductLinkTest extends TestCase
 {
     private function globals(string $theme): array
     {
+        // 9.2: the hummingbird assertions below are its markup. Hummingbird
+        // 0.2.0 (PrestaShop 9.0) is covered by HummingbirdVersionsTest.
         return [
-            'PS_VERSION' => '9.0.0',
+            'PS_VERSION' => '9.2.0',
             'LOCALE' => 'en',
             'PREFIX_LOCALE' => false,
             'THEME' => $theme,
@@ -32,12 +34,12 @@ final class ListingProductLinkTest extends TestCase
 
     private function page(string $theme): ListingPage
     {
-        return new ListingPage(locale: 'en', patchVersion: '9.0.0', globals: $this->globals($theme), customs: []);
+        return new ListingPage(locale: 'en', patchVersion: '9.2.0', globals: $this->globals($theme), customs: []);
     }
 
     private function categoryPage(string $theme): CategoryPage
     {
-        return new CategoryPage(locale: 'en', patchVersion: '9.0.0', globals: $this->globals($theme), customs: []);
+        return new CategoryPage(locale: 'en', patchVersion: '9.2.0', globals: $this->globals($theme), customs: []);
     }
 
     public function testClassicLinkSelectorCarriesTheAnchor(): void
