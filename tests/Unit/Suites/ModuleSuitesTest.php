@@ -12,6 +12,8 @@ final class ModuleSuitesTest extends TestCase
         return [
             'wishlist' => ['WishlistTest', 'wishlist', 'blockwishlist'],
             'newsletter' => ['NewsletterTest', 'newsletter', 'ps_emailsubscription'],
+            'search' => ['SearchTest', 'search', 'ps_searchbar'],
+            'facetedsearch' => ['FacetedSearchTest', 'facetedsearch', 'ps_facetedsearch'],
         ];
     }
 
