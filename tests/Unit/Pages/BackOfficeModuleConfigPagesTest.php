@@ -61,4 +61,16 @@ final class BackOfficeModuleConfigPagesTest extends TestCase
         $this->assertNotSame($first, $second);
         $this->assertNotFalse(filter_var($first, FILTER_VALIDATE_EMAIL));
     }
+
+    public function testFacetedSearchPageExposesTheQuantitiesSetting(): void
+    {
+        $page = $this->make('FacetedSearch');
+        foreach (['isShowQuantities', 'setShowQuantities', 'save'] as $method) {
+            $this->assertTrue(method_exists($page, $method), $method);
+        }
+        $this->assertSame('#ps_layered_show_qties_on', $page->selectors['showQuantitiesOn']);
+        $this->assertSame('#ps_layered_show_qties_off', $page->selectors['showQuantitiesOff']);
+        $this->assertSame('button[name="submitLayeredSettings"]', $page->selectors['saveSettingsButton']);
+        $this->assertSame('bool', (string) (new \ReflectionMethod($page, 'save'))->getReturnType());
+    }
 }
