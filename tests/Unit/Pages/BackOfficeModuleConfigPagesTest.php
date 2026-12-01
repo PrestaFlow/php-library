@@ -74,6 +74,74 @@ final class BackOfficeModuleConfigPagesTest extends TestCase
         $this->assertSame('bool', (string) (new \ReflectionMethod($page, 'save'))->getReturnType());
     }
 
+    public function testCustomTextPageExposesItsActions(): void
+    {
+        $page = $this->make('CustomText');
+        foreach (['getTexts', 'setTexts', 'save'] as $method) {
+            $this->assertTrue(method_exists($page, $method), $method);
+        }
+        $this->assertSame('textarea[name^="text_"]', $page->selectors['textField']);
+        $this->assertSame('button[name="saveps_customtext"]', $page->selectors['saveButton']);
+        $this->assertSame('bool', (string) (new \ReflectionMethod($page, 'save'))->getReturnType());
+    }
+
+    public function testCustomTextMarkersAreAddedOnceAndStripped(): void
+    {
+        $class = 'PrestaFlow\\Library\\Pages\\v9\\BackOffice\\Modules\\CustomText\\Page';
+
+        $marker = $class::newMarker();
+        $this->assertMatchesRegularExpression('/^PrestaFlow-demo-[a-f0-9]{8}$/', $marker);
+        $this->assertNotSame($marker, $class::newMarker());
+
+        $original = '<h2>Bloc</h2><p>Texte du marchand.</p>';
+        $marked = $class::withMarker($original, $marker);
+        $this->assertSame($original . '<p>' . $marker . '</p>', $marked);
+        $this->assertSame($original, $class::stripMarkers($marked));
+
+        $leftover = $original . "\n<p>PrestaFlow-demo-0a1b2c3d</p>";
+        $this->assertSame($original . '<p>' . $marker . '</p>', $class::withMarker($leftover, $marker));
+        $this->assertSame('<p>Rien à retirer</p>', $class::stripMarkers('<p>Rien à retirer</p>'));
+    }
+
+    public function testFeaturedProductsPageExposesTheProductCount(): void
+    {
+        $page = $this->make('FeaturedProducts');
+        foreach (['getProductCount', 'setProductCount', 'save'] as $method) {
+            $this->assertTrue(method_exists($page, $method), $method);
+        }
+        $this->assertSame('input[name="HOME_FEATURED_NBR"]', $page->selectors['countInput']);
+        $this->assertSame('button[name="submitHomeFeatured"]', $page->selectors['saveButton']);
+        $this->assertSame('int', (string) (new \ReflectionMethod($page, 'getProductCount'))->getReturnType());
+    }
+
+    public function testImageSliderPageExposesTheSlides(): void
+    {
+        $page = $this->make('ImageSlider');
+        foreach (['getSlides', 'setSlideActive'] as $method) {
+            $this->assertTrue(method_exists($page, $method), $method);
+        }
+        $this->assertSame('#slides .list-group-item[data-id]', $page->selectors['slideRow']);
+        $this->assertSame('#slides_7 a[href*="changeStatus"]', $page->getSelector('statusLink', ['id' => 7]));
+    }
+
+    public function testSlideHeadingsAndActiveSlidePick(): void
+    {
+        $class = 'PrestaFlow\\Library\\Pages\\v9\\BackOffice\\Modules\\ImageSlider\\Page';
+
+        $this->assertSame([3, 'Sample 3'], $class::parseSlideHeading("  #3 - Sample 3\n  Diapositive partagée "));
+        $this->assertSame([12, ''], $class::parseSlideHeading('#12 - '));
+        $this->assertNull($class::parseSlideHeading('Sample 3'));
+
+        $slides = [
+            ['id' => 1, 'title' => 'A', 'active' => false],
+            ['id' => 2, 'title' => 'B', 'active' => true],
+            ['id' => 3, 'title' => 'C', 'active' => true],
+        ];
+        $this->assertSame($slides[1], $class::pickActiveSlide($slides));
+        $this->assertNull($class::pickActiveSlide([$slides[0]]));
+        $this->assertNull($class::pickActiveSlide([]));
+    }
+
     public function testProductCommentsPageExposesTheModerationActions(): void
     {
         $page = $this->make('ProductComments');
