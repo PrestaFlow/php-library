@@ -14,6 +14,7 @@ use HeadlessChromium\Exception\BrowserConnectionFailed;
 use HeadlessChromium\Exception\OperationTimedOut;
 use HeadlessChromium\Exception\TargetDestroyed;
 use PrestaFlow\Library\Exceptions\SkipTestException;
+use PrestaFlow\Library\Exceptions\SoftAssertionsException;
 use PrestaFlow\Library\Expects\Expect;
 use PrestaFlow\Library\Support\ConsoleErrors;
 use PrestaFlow\Library\Support\FailedRequests;
@@ -73,6 +74,11 @@ class TestsSuite implements OutputStates
 
     protected $init = false;
     protected $failed = false;
+
+    /** skipWhenFailed() scope: a failure skips only the later tests of its own dataset. */
+    public const SKIP_DATASET = 'dataset';
+
+    /** @var bool|string true: a failure skips every later test; false: none; self::SKIP_DATASET: the rest of its dataset. */
     protected $skipWhenFailed = true;
 
     public $globals = [];
@@ -439,7 +445,7 @@ class TestsSuite implements OutputStates
 
     public function isSkipWhenFailed() : bool
     {
-        return $this->skipWhenFailed;
+        return $this->skipWhenFailed !== false;
     }
 
     public function isSkippableCauseFailed($test)
@@ -451,8 +457,21 @@ class TestsSuite implements OutputStates
         return false;
     }
 
-    public function skipWhenFailed(bool $skipWhenFailed = true)
+    /**
+     * What a failed test does to the tests after it: true (default) skips them all,
+     * false runs them all, self::SKIP_DATASET skips only the rest of the failed
+     * test's dataset — the next dataset starts again from its first test.
+     */
+    public function skipWhenFailed(bool|string $skipWhenFailed = true)
     {
+        if (is_string($skipWhenFailed) && $skipWhenFailed !== self::SKIP_DATASET) {
+            throw new \InvalidArgumentException(sprintf(
+                'skipWhenFailed() takes true, false or TestsSuite::SKIP_DATASET (\'%s\'), not \'%s\'.',
+                self::SKIP_DATASET,
+                $skipWhenFailed
+            ));
+        }
+
         $this->skipWhenFailed = $skipWhenFailed;
         return $this;
     }
@@ -1565,9 +1584,16 @@ class TestsSuite implements OutputStates
             $this->tests = self::onlyTest($tests);
             $this->skipRemainingReason = null;
             $recorder = ScreenRecorder::current();
+            $previousDataset = null;
 
             foreach ($this->tests as $testIndex => &$test) {
                 $visualStartIndex = count(self::$visualResults);
+
+                // Dataset scope: a failure only skips the rest of its own dataset.
+                if ($this->skipWhenFailed === self::SKIP_DATASET && $test['dataset'] !== $previousDataset) {
+                    $this->failed = false;
+                }
+                $previousDataset = $test['dataset'];
 
                 try {
                     $startTime = hrtime(true);
@@ -1603,6 +1629,8 @@ class TestsSuite implements OutputStates
                         }
 
                         $test['steps']->call($this);
+                        // Expect::soft() mismatches fail the test here, all at once.
+                        Expect::flushSoftFailures();
                         $this->stats['assertions'] += Expect::getNbAssertions();
 
                         $this->attachWarning($test);
@@ -1623,7 +1651,10 @@ class TestsSuite implements OutputStates
                 } catch (OperationTimedOut | UnexpectedValueException | TargetDestroyed | FatalError | Throwable | Exception $e) {
                     $test['state'] = 'fail';
                     $recorder?->fail($e->getMessage(), self::currentSession());
-                    Expect::$expectMessage['fail'] = [$e->getMessage()];
+                    // Soft mismatches noted before a hard failure are kept, listed first.
+                    Expect::$expectMessage['fail'] = $e instanceof SoftAssertionsException
+                        ? $e->failures
+                        : [...Expect::takeSoftFailures(), $e->getMessage()];
                     $this->attachWarning($test);
                     $this->attachScreen($test);
                     $this->stats['assertions'] += Expect::getNbAssertions();
@@ -1633,6 +1664,7 @@ class TestsSuite implements OutputStates
                     // Reset structurel : aucune attache visuelle ne fuite d'un test
                     // à l'autre, quel que soit l'état (pass compris).
                     Expect::$latestAttachments = [];
+                    Expect::takeSoftFailures(); // e.g. a skip after soft mismatches: nothing leaks
                     $test['expect'] = Expect::getExpectMessage();
                     $this->attachDebugMessages($test);
                     Expect::getNbAssertions();
