@@ -54,6 +54,32 @@ final class BackOfficeModulesTest extends TestCase
         }
     }
 
+    public function testGoToConfigurationChainsDashboardManagerSearchAndCard(): void
+    {
+        $globals = [
+            'PS_VERSION' => '8.2.0',
+            'LOCALE' => 'en',
+            'PREFIX_LOCALE' => false,
+            'BO' => ['URL' => 'http://localhost/admin/', 'EMAIL' => 'a@b.c', 'PASSWD' => 'x'],
+            'FO' => ['URL' => 'http://localhost/', 'EMAIL' => 'a@b.c', 'PASSWD' => 'x'],
+            'DEBUG' => false,
+            'VERBOSE' => false,
+        ];
+        $page = new class(locale: 'en', patchVersion: '8.2.0', globals: $globals, customs: []) extends \PrestaFlow\Library\Pages\v9\BackOffice\Modules\Page {
+            public array $log = [];
+            public function goToPage($page = null, $params = null) { $this->log[] = 'page '.$page; }
+            public function goTo(): void { $this->log[] = 'manager'; }
+            public function searchModule(string $name): void { $this->log[] = 'search '.$name; }
+            public function openConfiguration(string $name): bool { $this->log[] = 'open '.$name; return true; }
+        };
+
+        $this->assertTrue($page->goToConfiguration('ps_emailsubscription'));
+        $this->assertSame(
+            ['page index', 'manager', 'search ps_emailsubscription', 'open ps_emailsubscription'],
+            $page->log
+        );
+    }
+
     public function testConfigurationUrlIsReadFromTheCardNotBuilt(): void
     {
         $ref = new \ReflectionMethod($this->make(), 'getConfigurationUrl');

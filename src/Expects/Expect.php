@@ -8,6 +8,7 @@ use HeadlessChromium\Exception\FilesystemException;
 use HeadlessChromium\Exception\OperationTimedOut;
 use HeadlessChromium\Page as HeadlessChromiumPage;
 use Nunzion\Expect as ExpectLibrary;
+use PrestaFlow\Library\Exceptions\SoftAssertionsException;
 use PrestaFlow\Library\Tests\TestsSuite;
 use PrestaFlow\Library\Utils\Screenshots;
 use Symfony\Component\ErrorHandler\Error\FatalError;
@@ -57,6 +58,44 @@ class Expect extends ExpectLibrary
     {
         $e = $this->getUnexpectedValueExceptionConstructor("{methodName} does not exists", array("methodName" => $methodName));
         throw call_user_func_array($e[0], $e[1]);
+    }
+
+    /** Mismatches noted by Expect::soft() in the current test. */
+    protected static array $softFailures = [];
+
+    /** True while a SoftExpect runs an assertion. */
+    public static bool $softMode = false;
+
+    /**
+     * Same assertions as that(), but a mismatch is noted instead of thrown:
+     * the it() goes on, and fails once at its end with every mismatch.
+     */
+    public static function soft($value = null): SoftExpect
+    {
+        return new SoftExpect(self::that($value));
+    }
+
+    public static function recordSoftFailure(string $message): void
+    {
+        self::$softFailures[] = $message;
+    }
+
+    /** The mismatches noted so far; the list is emptied. */
+    public static function takeSoftFailures(): array
+    {
+        $failures = self::$softFailures;
+        self::$softFailures = [];
+
+        return $failures;
+    }
+
+    /** Throws one SoftAssertionsException listing every noted mismatch, if any. */
+    public static function flushSoftFailures(): void
+    {
+        $failures = self::takeSoftFailures();
+        if ($failures !== []) {
+            throw new SoftAssertionsException($failures);
+        }
     }
 
     public static function setWarning($message)
@@ -137,9 +176,13 @@ class Expect extends ExpectLibrary
 
     protected function getExceptionConstructor($explanation, $arguments = array())
     {
-        self::$latestScreenshotError = null;
+        // Soft mismatches: one screenshot per test, at the first one.
+        $skipScreenshot = self::$softMode && self::$softFailures !== [];
+        if (!$skipScreenshot) {
+            self::$latestScreenshotError = null;
+        }
         try {
-            $page = TestsSuite::getPage();
+            $page = $skipScreenshot ? null : TestsSuite::getPage();
             if ($page instanceof HeadlessChromiumPage) {
                 sleep(Screenshots::captureDelay());
                 $fileName = 'error_' . $page->getSession()->getTargetId() . '-' . time() . '.png';
@@ -167,9 +210,8 @@ class Expect extends ExpectLibrary
         }
 
         if (!empty(self::$expectMessage['pass'])) {
-            $lastIndex = count(self::$expectMessage['pass']) - 1;
-            self::$expectMessage['fail'][] = self::$expectMessage['pass'][$lastIndex];
-            unset(self::$expectMessage['pass'][$lastIndex]);
+            // array_pop: several soft mismatches in one test move several messages.
+            self::$expectMessage['fail'][] = array_pop(self::$expectMessage['pass']);
         }
 
         return $this->getConditionViolationExceptionConstructor(

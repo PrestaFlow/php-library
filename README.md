@@ -28,6 +28,47 @@ Resolution priority: fluent `onVersion()` → `$psVersion` property → `PRESTAF
 
 `onVersion()` throws `InvalidArgumentException` on malformed input (expected format: `1.7`, `1.7.8`, `1.7.8.11`, `9`, `9.0`, `9.0.1`, etc.).
 
+## Keep going after a failure
+
+By default a failed test skips every later test of the suite (state
+`skipped`). `skipWhenFailed()` changes that:
+
+```php
+$this
+    ->with([$row1, $row2, $row3])
+    ->skipWhenFailed(TestsSuite::SKIP_DATASET) // or false, or true (default)
+    ->it('the product page matches the dump', function () { /* ... */ })
+    ->it('the cart total matches the dump', function () { /* ... */ });
+```
+
+- `true` (default): a failure skips every later test, every dataset included.
+- `false`: every test runs, whatever failed before.
+- `TestsSuite::SKIP_DATASET` (`'dataset'`): a failure skips the rest of its
+  own dataset, and the next dataset starts again from its first test. Without
+  datasets it behaves like `true`.
+
+To report several mismatches from one `it()`, use `Expect::soft()` instead of
+`Expect::that()`. It takes the same assertions, but a mismatch is noted
+instead of stopping the test. At the end of the `it()`, the test fails
+once, listing every mismatch:
+
+```php
+$this->it('prices match the dump', function () use ($rows) {
+    foreach ($rows as $row) {
+        $price = $this->readPrice($row['id']); // your own page-object call
+        Expect::soft($price)
+            ->__("Price of product {$row['id']}")
+            ->equals($row['price']);
+    }
+});
+// fails with "2 soft assertions failed:" followed by the list
+```
+
+- Only assertion mismatches are soft. A timeout or a missing element still
+  stops the test, and the soft mismatches noted before it are kept in its
+  report.
+- One screenshot is taken per test, at the first soft mismatch.
+
 ## Run only some suite folders
 
 `prestaflow run <path>` runs every suite under `<path>`. To run only some of

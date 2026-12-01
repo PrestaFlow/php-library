@@ -25,6 +25,11 @@ final class FakeLoginOutcomeBrowserPage
 
     public function evaluate(string $js): FakeLoginOutcomeEvaluation
     {
+        // Pas de captcha sur ce formulaire : l'attente du jeton passe d'emblée.
+        if (str_contains($js, 'cf-turnstile-response')) {
+            return new FakeLoginOutcomeEvaluation(true);
+        }
+
         $this->owner->polls++;
         $this->owner->evaluated[] = $js;
 
