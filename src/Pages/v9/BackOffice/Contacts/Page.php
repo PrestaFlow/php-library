@@ -104,14 +104,7 @@ class Page extends BasePage
                 break;
             }
 
-            $this->getPage()->evaluate(sprintf(
-                '(function(sel,i,del){var r=document.querySelectorAll(sel)[i];var a=r&&r.querySelector(del);if(a){a.click();}})(%s,%d,%s)',
-                json_encode($this->getSelector('gridRow')),
-                $index,
-                json_encode($this->getSelector('rowDeleteLink'))
-            ));
-            $this->waitVisible($this->getSelector('confirmModalSubmit'), 5000, 'Confirmation de suppression introuvable');
-            $this->clickAndWaitReload($this->getSelector('confirmModalSubmit'));
+            $this->clickRowDelete($index);
 
             $this->goTo();
         }
@@ -120,6 +113,19 @@ class Page extends BasePage
 
         // An absent grid proves nothing: it must be there to show no contact.
         return $this->elementIsVisible($this->getSelector('grid'), 5000) && !$this->hasContact($title);
+    }
+
+    /** Click the delete action of the grid row $index and confirm it. */
+    protected function clickRowDelete(int $index): void
+    {
+        $this->getPage()->evaluate(sprintf(
+            '(function(sel,i,del){var r=document.querySelectorAll(sel)[i];var a=r&&r.querySelector(del);if(a){a.click();}})(%s,%d,%s)',
+            json_encode($this->getSelector('gridRow')),
+            $index,
+            json_encode($this->getSelector('rowDeleteLink'))
+        ));
+        $this->waitVisible($this->getSelector('confirmModalSubmit'), 5000, 'Confirmation de suppression introuvable');
+        $this->clickAndWaitReload($this->getSelector('confirmModalSubmit'));
     }
 
     private function filterByTitle(string $title): void
