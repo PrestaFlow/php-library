@@ -11,6 +11,10 @@ use PrestaFlow\Library\Expects\Expect;
  * the END STATE, so a module already installed and enabled is a legitimate
  * pass. A module that is not on the shop at all fails here, with its name,
  * instead of surfacing later as a click on a selector that matches nothing.
+ *
+ * PrestaShop 1.7: the Module Manager only lists INSTALLED modules, so a
+ * disabled module is enabled here, but a module that is not installed fails
+ * at "present on the shop": install it first (Modules > Module selection).
  */
 class EnsureModule extends Scenario
 {

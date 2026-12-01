@@ -32,6 +32,10 @@ class Page extends BasePage
             'formMessagesSavingOn' => '#contact_is_messages_saving_enabled_1',
             'formSaveButton' => '#save-button',
             'confirmModalSubmit' => '.modal.show .btn-confirm-submit',
+            // Row delete link, inside its row. PrestaShop 1.7 derives the
+            // class from the TRANSLATED action name ("grid-supprimer-row-link"
+            // in French): the delete route in data-url is the stable part.
+            'rowDeleteLink' => 'a.grid-delete-row-link, a.js-submit-row-action[data-url*="/delete"]',
         ];
     }
 
@@ -101,9 +105,10 @@ class Page extends BasePage
             }
 
             $this->getPage()->evaluate(sprintf(
-                '(function(sel,i){var r=document.querySelectorAll(sel)[i];var a=r&&r.querySelector("a.grid-delete-row-link");if(a){a.click();}})(%s,%d)',
+                '(function(sel,i,del){var r=document.querySelectorAll(sel)[i];var a=r&&r.querySelector(del);if(a){a.click();}})(%s,%d,%s)',
                 json_encode($this->getSelector('gridRow')),
-                $index
+                $index,
+                json_encode($this->getSelector('rowDeleteLink'))
             ));
             $this->waitVisible($this->getSelector('confirmModalSubmit'), 5000, 'Confirmation de suppression introuvable');
             $this->clickAndWaitReload($this->getSelector('confirmModalSubmit'));
