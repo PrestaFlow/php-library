@@ -36,6 +36,7 @@ final class HummingbirdVersionsTest extends TestCase
             ['Home', 'userInfoLink', '#_desktop_user_info', '.ps-customersignin'],
             ['Home', 'homePageSection', '#content.page-home', '#content.page-content--home'],
             ['Home', 'allProductsLink', '#content section.featured-products:nth-of-type(1) .all-product-link', '.ps-featuredproducts .module-products__buttons a'],
+            ['Home', 'featuredProduct', 'section.featured-products article', '.ps-featuredproducts article'],
             ['Login', 'logoutLink', '#_desktop_user_info .user-info a[href*="mylogout"]', '.ps-customersignin a[href*="mylogout"]'],
             ['Product', 'addToCartButton', '.add-to-cart', '.product__add-to-cart-button'],
             ['Category', 'productArticleLink', '#js-product-list .products article:nth-child(${index}) a.product-miniature__link', '#js-product-list .products article:nth-child(${index}) a.product-miniature__title'],

@@ -14,6 +14,9 @@ final class ModuleSuitesTest extends TestCase
             'newsletter' => ['NewsletterTest', 'newsletter', 'ps_emailsubscription'],
             'search' => ['SearchTest', 'search', 'ps_searchbar'],
             'facetedsearch' => ['FacetedSearchTest', 'facetedsearch', 'ps_facetedsearch'],
+            'customtext' => ['CustomTextTest', 'customtext', 'ps_customtext'],
+            'featuredproducts' => ['FeaturedProductsTest', 'featuredproducts', 'ps_featuredproducts'],
+            'imageslider' => ['ImageSliderTest', 'imageslider', 'ps_imageslider'],
         ];
     }
 
