@@ -17,6 +17,7 @@ use PrestaFlow\Library\Exceptions\SkipTestException;
 use PrestaFlow\Library\Expects\Expect;
 use PrestaFlow\Library\Support\ConsoleErrors;
 use PrestaFlow\Library\Support\FailedRequests;
+use PrestaFlow\Library\Support\LaunchedBrowsers;
 use PrestaFlow\Library\Support\RemoteBrowser;
 use PrestaFlow\Library\Support\ScreenRecorder;
 use PrestaFlow\Library\Traits\ImportPage;
@@ -279,6 +280,10 @@ class TestsSuite implements OutputStates
         } catch (\Throwable) {
             // navigateur déjà mort / injoignable : rien à faire
         }
+
+        // Tous les Chrome lancés sous ce scope, pas seulement le dernier : un
+        // navigateur remplacé ou un lancement raté n'a plus de fichier socket.
+        LaunchedBrowsers::killAll();
 
         self::$browserInstance = null;
         self::$browserInstanceSocket = null;
@@ -567,8 +572,16 @@ class TestsSuite implements OutputStates
                 return null;
             }
 
-            $browserFactory = new BrowserFactory();
-            $browser = $browserFactory->createBrowser($browserOptions + ['sendSyncDefaultTimeout' => self::cdpTimeout()]);
+            $profile = LaunchedBrowsers::newProfileDir();
+            try {
+                $browser = (new BrowserFactory())->createBrowser($browserOptions + [
+                    'sendSyncDefaultTimeout' => self::cdpTimeout(),
+                    'userDataDir' => $profile,
+                ]);
+            } catch (\Throwable $launchError) {
+                LaunchedBrowsers::kill($profile);
+                throw $launchError;
+            }
 
             \file_put_contents($browserOptionsFile, \json_encode($browserOptions));
             \file_put_contents($socketFile, $browser->getSocketUri());
@@ -714,14 +727,19 @@ class TestsSuite implements OutputStates
             $browser = null;
             $lastError = null;
             for ($attempt = 0; $attempt < 3; $attempt++) {
+                // Profil dédié et noté : chrome-php ne tue pas un Chrome keepAlive
+                // dont le handshake échoue après le démarrage du processus.
+                $profile = LaunchedBrowsers::newProfileDir();
                 try {
-                    $browser = (new BrowserFactory())->createBrowser($options);
+                    $browser = (new BrowserFactory())->createBrowser($options + ['userDataDir' => $profile]);
                     $socket = $browser->getSocketUri();
                     \file_put_contents($socketFile, $socket);
                     $lastError = null;
                     break;
                 } catch (\Throwable $e2) {
                     $lastError = $e2;
+                    $browser = null;
+                    LaunchedBrowsers::kill($profile);
                     usleep(700000);
                 }
             }
