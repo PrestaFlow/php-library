@@ -17,6 +17,8 @@ final class ModuleSuitesTest extends TestCase
             'customtext' => ['CustomTextTest', 'customtext', 'ps_customtext'],
             'featuredproducts' => ['FeaturedProductsTest', 'featuredproducts', 'ps_featuredproducts'],
             'imageslider' => ['ImageSliderTest', 'imageslider', 'ps_imageslider'],
+            'productcomments' => ['ProductCommentsTest', 'productcomments', 'productcomments'],
+            'contactform' => ['ContactFormTest', 'contactform', 'contactform'],
         ];
     }
 

@@ -95,4 +95,31 @@ class Page extends BasePage
         return $this->elementIsVisible($this->getSelector('successAlert'), 5000)
             && !$this->elementIsVisible($this->getSelector('errorAlert'), 500);
     }
+
+    /** @return array<string, string> the form's subjects, id_contact => label */
+    public function getSubjects(): array
+    {
+        $json = $this->getPage()->evaluate(sprintf(
+            '(function(){var s=document.querySelector(%s);if(!s)return "{}";var o={};'
+            . '[].slice.call(s.options).forEach(function(x){if(x.value!==""){o[x.value]=x.textContent.trim();}});return JSON.stringify(o);})()',
+            json_encode($this->getSelector('subjectSelect'))
+        ))->getReturnValue();
+
+        $subjects = is_string($json) ? json_decode($json, true) : null;
+
+        return is_array($subjects) ? array_map('strval', $subjects) : [];
+    }
+
+    /** The id_contact of the subject labelled $label (case and spaces ignored). */
+    public static function subjectId(array $subjects, string $label): ?string
+    {
+        $wanted = mb_strtolower(trim($label));
+        foreach ($subjects as $id => $subject) {
+            if (mb_strtolower(trim((string) $subject)) === $wanted) {
+                return (string) $id;
+            }
+        }
+
+        return null;
+    }
 }
