@@ -10,7 +10,8 @@
         },
         "Home": {
             "homePageSection": "#content.page-content--home",
-            "allProductsLink": ".ps-featuredproducts .module-products__buttons a"
+            "allProductsLink": ".ps-featuredproducts .module-products__buttons a",
+            "featuredProduct": ".ps-featuredproducts article"
         },
         "Product": {
             "addToCartButton": ".product__add-to-cart-button",

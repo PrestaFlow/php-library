@@ -83,7 +83,8 @@ final class ListingTitleSelectorTest extends TestCase
 
     /**
      * Category used to carry a second copy of this selector because Listing's
-     * was wrong. One source now, so the two cannot drift apart.
+     * was wrong. One source now, so the two cannot drift apart. Category may
+     * add selectors of its own (the facets block), never the heading.
      */
     public function testCategoryNoLongerRedeclaresTheHeading(): void
     {
@@ -91,10 +92,9 @@ final class ListingTitleSelectorTest extends TestCase
             'PrestaFlow\\Library\\Pages\\v9\\FrontOffice\\Category\\Page',
             'defineSelectors'
         );
+        $lines = file($method->getFileName());
+        $body = implode('', array_slice($lines, $method->getStartLine() - 1, $method->getEndLine() - $method->getStartLine() + 1));
 
-        $this->assertSame(
-            'PrestaFlow\\Library\\Pages\\v9\\FrontOffice\\Listing\\Page',
-            $method->getDeclaringClass()->getName()
-        );
+        $this->assertStringNotContainsString("'pageTitle'", $body);
     }
 }

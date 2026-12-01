@@ -23,6 +23,22 @@ class Page extends BasePage
             // and carrying data-product-attribute (core templates of Classic,
             // 1.7 to 9, and hummingbird; the core JS listens to them).
             'variantInput' => '.js-product-variants [data-product-attribute], .product-variants [data-product-attribute]',
+            // productcomments (same ids in Classic and Hummingbird; fields by
+            // name, as Hummingbird's inputs have no id).
+            'reviewOpenButton' => '.post-product-comment',
+            'reviewModal' => '#post-product-comment-modal',
+            'reviewForm' => '#post-product-comment-form',
+            'reviewTitleInput' => '#post-product-comment-form [name="comment_title"]',
+            'reviewContentInput' => '#post-product-comment-form [name="comment_content"]',
+            'reviewCustomerNameInput' => '#post-product-comment-form [name="customer_name"]',
+            'reviewGradeStars' => '#post-product-comment-form .grade-stars',
+            'reviewRequiredCheckbox' => '#post-product-comment-form input[type="checkbox"][required]',
+            'reviewSubmitButton' => '#post-product-comment-form button[type="submit"]',
+            'reviewPostedModal' => '#product-comment-posted-modal',
+            'reviewPostedMessage' => '#product-comment-posted-modal-message',
+            'reviewErrorModal' => '#product-comment-post-error',
+            'reviewErrorMessage' => '#product-comment-post-error-message',
+            'reviewListItems' => '.product-comment-list-item:not(#empty-product-comment)',
         ];
 
         return [...$selectors, ...$pageSelectors];
@@ -32,6 +48,7 @@ class Page extends BasePage
     {
         return [
             'addedToCart' => $this->translate('Product successfully added to your shopping cart'),
+            'reviewAwaitingModeration' => $this->translate('Your comment has been submitted and will be available once approved by a moderator.'),
         ];
     }
 
@@ -418,6 +435,138 @@ class Page extends BasePage
         ));
     }
 
+    /** Skip reason of requireReviewForm(). */
+    public const NO_REVIEW_FORM = 'This product page has no review form (the productcomments module is missing'
+        . ' or not shown): set PRESTAFLOW_PRODUCT to a product page that shows it.';
+
+    public static function normalizeText(string $text): string
+    {
+        return trim((string) preg_replace('/\s+/u', ' ', $text));
+    }
+
+    /** Whether the page carries productcomments' review form (in its modal). */
+    public function hasReviewForm(): bool
+    {
+        return $this->getPage()->evaluate(sprintf(
+            '(function(){return !!document.querySelector(%s)&&!!document.querySelector(%s);})()',
+            json_encode($this->getSelector('reviewForm')),
+            json_encode($this->getSelector('reviewOpenButton'))
+        ))->getReturnValue() === true;
+    }
+
+    public function requireReviewForm(): void
+    {
+        if (!$this->hasReviewForm()) {
+            throw new SkipTestException(self::NO_REVIEW_FORM, skipRemaining: true);
+        }
+    }
+
+    /**
+     * Post a review: open the modal, give every criterion $grade stars (a
+     * click on a star is mandatory), fill the title and the text, tick the
+     * required consent boxes, send. True when the module confirmed it, false
+     * when it answered with its error modal (getPostReviewError()).
+     */
+    public function postReview(string $title, string $content, int $grade = 5): bool
+    {
+        $this->getPage()->evaluate(sprintf(
+            '(function(){var b=document.querySelector(%s);if(b){b.click();}})()',
+            json_encode($this->getSelector('reviewOpenButton'))
+        ));
+        if (!$this->waitForJsCondition($this->shownScript('reviewModal'), 10000)) {
+            throw new \RuntimeException('La fenêtre d\'avis ne s\'est pas ouverte');
+        }
+
+        $this->getPage()->evaluate(sprintf(
+            '(function(sel,grade){[].slice.call(document.querySelectorAll(sel)).forEach(function(g){'
+            . 'var s=g.querySelectorAll(".star-full > div");var star=s[Math.min(grade,s.length)-1];if(star){star.click();}});})(%s,%d)',
+            json_encode($this->getSelector('reviewGradeStars')),
+            max(1, min(5, $grade))
+        ));
+
+        $this->setValueByJs($this->getSelector('reviewTitleInput'), $title);
+        $this->setValueByJs($this->getSelector('reviewContentInput'), $content);
+        // Guests only (PRODUCT_COMMENTS_ALLOW_GUESTS): logged-in customers have no name field.
+        $this->getPage()->evaluate(sprintf(
+            '(function(){var n=document.querySelector(%s);if(n&&!n.value){n.value="PrestaFlow";n.dispatchEvent(new Event("input",{bubbles:true}));}'
+            . '[].slice.call(document.querySelectorAll(%s)).forEach(function(c){if(!c.checked){c.click();}});'
+            . 'var b=document.querySelector(%s);if(b){b.click();}})()',
+            json_encode($this->getSelector('reviewCustomerNameInput')),
+            json_encode($this->getSelector('reviewRequiredCheckbox')),
+            json_encode($this->getSelector('reviewSubmitButton'))
+        ));
+
+        $this->waitForJsCondition(
+            $this->shownScript('reviewPostedModal') . '||' . $this->shownScript('reviewErrorModal'),
+            15000
+        );
+
+        return $this->isShown('reviewPostedModal');
+    }
+
+    /** The confirmation shown after posting, whitespace normalized. */
+    public function getPostedReviewMessage(): string
+    {
+        return self::normalizeText((string) $this->getPage()->evaluate(sprintf(
+            '(function(){var e=document.querySelector(%s);return e?e.textContent:"";})()',
+            json_encode($this->getSelector('reviewPostedMessage'))
+        ))->getReturnValue());
+    }
+
+    /** Whether the confirmation is the one of a review held for moderation. */
+    public function isReviewAwaitingModeration(): bool
+    {
+        return $this->isShown('reviewPostedModal')
+            && $this->getPostedReviewMessage() === self::normalizeText((string) $this->message('reviewAwaitingModeration'));
+    }
+
+    /** The module's error after posting, null when it shows none. */
+    public function getPostReviewError(): ?string
+    {
+        if (!$this->isShown('reviewErrorModal')) {
+            return null;
+        }
+
+        return self::normalizeText((string) $this->getPage()->evaluate(sprintf(
+            '(function(){var e=document.querySelector(%s);return e?e.textContent:"";})()',
+            json_encode($this->getSelector('reviewErrorMessage'))
+        ))->getReturnValue());
+    }
+
+    /**
+     * Whether the product's review list shows a review titled $title. The list
+     * is loaded by AJAX: its requests are waited for first, then the title
+     * for up to $timeout ms.
+     */
+    public function hasReview(string $title, int $timeout = 5000): bool
+    {
+        // Wait for the list to be loaded (an item, or the empty placeholder),
+        // so that "not there" is a real answer and not a list still loading.
+        $this->waitForJsCondition(
+            '(!window.jQuery || jQuery.active === 0) && !!document.querySelector('
+            . json_encode('.product-comment-list-item, #empty-product-comment, #product-comments-list') . ')',
+            10000
+        );
+
+        return $this->waitForJsCondition(sprintf(
+            '[].slice.call(document.querySelectorAll(%s)).some(function(e){return e.textContent.indexOf(%s)!==-1;})',
+            json_encode($this->getSelector('reviewListItems')),
+            json_encode($title)
+        ), $timeout);
+    }
+
+    /** JS expression: the element of selector $name is really shown (not display:none, has height). */
+    private function shownScript(string $name): string
+    {
+        return '(function(s){var e=document.querySelector(s);return !!e&&getComputedStyle(e).display!=="none"&&e.offsetHeight>0;})('
+            . json_encode($this->getSelector($name)) . ')';
+    }
+
+    /** Whether the element of selector $name is really shown, not merely in the DOM. */
+    private function isShown(string $name): bool
+    {
+        return $this->getPage()->evaluate($this->shownScript($name))->getReturnValue() === true;
+    }
     public function addToCart(int $quantity = 1)
     {
         $this->setValue($this->getSelector('quantityWantedInput'), $quantity);
