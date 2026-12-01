@@ -1417,21 +1417,29 @@ class TestsSuite implements OutputStates
         return $this;
     }
 
+    /**
+     * Reads both $dir/.env and $dir/.env.local. Precedence: a variable exported
+     * in the shell beats both files (immutable repository), and .env.local
+     * beats .env. Within one load, Dotenv lets a later file overwrite what an
+     * earlier one set, hence .env first. shortCircuit is off on purpose:
+     * Dotenv's default reads only the first file it finds, and a .env.local
+     * then hid every key of .env. A missing directory or file is not an error.
+     */
+    public static function loadDotenvFiles(string $dir): void
+    {
+        Dotenv::createImmutable($dir, ['.env', '.env.local'], false)->safeLoad();
+    }
+
     public function loadGlobals()
     {
         // Répertoire de travail courant : le CLI `prestaflow` est lancé depuis la
         // racine du projet qui consomme la lib, où se trouvent .env / .env.local.
         // C'est le chemin le plus fiable, y compris quand la lib est installée en
         // symlink (path repo Composer) — auquel cas __DIR__ pointe hors du projet.
-        // `createImmutable` : la première valeur trouvée gagne → on charge d'abord.
-        $dotenv = Dotenv::createImmutable(getcwd(), ['.env.local', '.env']);
-        $dotenv->safeLoad();
-
-        $dotenv = Dotenv::createImmutable(__DIR__.'/../../', ['.env.local', '.env']);
-        $dotenv->safeLoad();
+        self::loadDotenvFiles((string) getcwd());
+        self::loadDotenvFiles(__DIR__.'/../../');
         // When importing the library in a project, the .env file is not in the same directory
-        $dotenv = Dotenv::createImmutable(__DIR__.'/../../../../../', ['.env.local', '.env']);
-        $dotenv->safeLoad();
+        self::loadDotenvFiles(__DIR__.'/../../../../../');
 
         if (Env::has('PRESTAFLOW_DEBUG')) {
             $_ENV['PRESTAFLOW_DEBUG'] = filter_var(Env::get('PRESTAFLOW_DEBUG'), FILTER_VALIDATE_BOOLEAN);
