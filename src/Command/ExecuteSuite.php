@@ -128,6 +128,10 @@ class ExecuteSuite extends Command implements OutputStates
     public function execute(InputInterface $input, OutputInterface $output): int
     {
         $this->beginRun();
+        // Avant writeResultsOnShutdown(), qui termine par exit() : les fonctions
+        // d'arrêt enregistrées après elle ne s'exécuteraient pas.
+        register_shutdown_function([$this, 'releaseBrowser']);
+        $this->closeBrowserOnSignals();
         $this->handleDir(dirname($this->file));
         $this->cli = true;
         $this->output = $output;
@@ -429,6 +433,9 @@ class ExecuteSuite extends Command implements OutputStates
         exit(1);
     }
 
+    /** Scope des fichiers navigateur de ce run, posé par beginRun(). */
+    private ?string $runScope = null;
+
     /**
      * Give this run a browser of its own.
      *
@@ -438,9 +445,35 @@ class ExecuteSuite extends Command implements OutputStates
      */
     public function beginRun(): void
     {
-        \PrestaFlow\Library\Tests\TestsSuite::scopeBrowserFilesTo(
-            'run-' . getmypid() . '-' . bin2hex(random_bytes(4))
-        );
+        $this->runScope = 'run-' . getmypid() . '-' . bin2hex(random_bytes(4));
+        \PrestaFlow\Library\Tests\TestsSuite::scopeBrowserFilesTo($this->runScope);
+
+        // Un run tué net (kill -9, machine en veille…) n'a pu fermer ses Chrome :
+        // le suivant les retrouve par leur registre, dont le propriétaire est mort.
+        try {
+            \PrestaFlow\Library\Support\LaunchedBrowsers::reapStale();
+        } catch (\Throwable $e) {
+        }
+    }
+
+    /**
+     * Ctrl-C, ou arrêt demandé par l'app ou une CI (SIGTERM, SIGHUP) : sans
+     * gestionnaire, PHP meurt sans exécuter ses fonctions d'arrêt et le Chrome
+     * keepAlive du run reste ouvert. exit() les déclenche (releaseBrowser(),
+     * puis écriture des résultats obtenus).
+     */
+    public function closeBrowserOnSignals(): void
+    {
+        if (!function_exists('pcntl_signal') || !function_exists('pcntl_async_signals')) {
+            return;
+        }
+
+        pcntl_async_signals(true);
+        foreach ([SIGINT, SIGTERM, SIGHUP] as $signal) {
+            pcntl_signal($signal, static function (int $signal): void {
+                exit(128 + $signal);
+            });
+        }
     }
 
     /**
@@ -448,8 +481,19 @@ class ExecuteSuite extends Command implements OutputStates
      */
     public function releaseBrowser(): void
     {
+        // Appelée aussi à l'arrêt du processus : le scope courant peut alors être
+        // celui d'un autre appelant, on revient à celui de ce run.
+        if ($this->runScope !== null) {
+            \PrestaFlow\Library\Tests\TestsSuite::scopeBrowserFilesTo($this->runScope);
+        }
+
         try {
             \PrestaFlow\Library\Tests\TestsSuite::getBrowser(force: false)?->close();
+        } catch (\Throwable $e) {
+        }
+        // Et tous les autres Chrome lancés pendant ce run (remplacés, ratés).
+        try {
+            \PrestaFlow\Library\Support\LaunchedBrowsers::killAll();
         } catch (\Throwable $e) {
         }
         @unlink(\PrestaFlow\Library\Tests\TestsSuite::getFilePath('.browser'));
