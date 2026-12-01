@@ -118,6 +118,25 @@ class Page extends BasePage
         return true;
     }
 
+    /**
+     * Open a module's configuration page in one call, on 1.7, 8 and 9 alike:
+     * dashboard (the menu is read from there), Module Manager, search, then
+     * the card's own "Configure" link. Never a hand-built URL: 8 needs the
+     * AdminModules `token` (not the dashboard's), 9 a `_token`, and the card
+     * carries the right one. Needs an open back-office session.
+     *
+     * Returns false when the module has no configuration page or is not installed.
+     */
+    public function goToConfiguration(string $name): bool
+    {
+        $this->moduleCardSelector($name);
+        $this->goToPage('index');
+        $this->goTo();
+        $this->searchModule($name);
+
+        return $this->openConfiguration($name);
+    }
+
     private function cardAttribute(string $name, string $attribute): ?string
     {
         $value = $this->getPage()->evaluate(sprintf(
