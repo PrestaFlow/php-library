@@ -73,4 +73,27 @@ final class BackOfficeModuleConfigPagesTest extends TestCase
         $this->assertSame('button[name="submitLayeredSettings"]', $page->selectors['saveSettingsButton']);
         $this->assertSame('bool', (string) (new \ReflectionMethod($page, 'save'))->getReturnType());
     }
+
+    public function testProductCommentsPageExposesTheModerationActions(): void
+    {
+        $page = $this->make('ProductComments');
+        foreach (['isModerated', 'setModerated', 'save', 'hasPendingReview', 'isApprovedReview', 'approveReview', 'deleteReview'] as $method) {
+            $this->assertTrue(method_exists($page, $method), $method);
+        }
+        $this->assertSame('#PRODUCT_COMMENTS_MODERATE_on', $page->selectors['moderateOn']);
+        $this->assertSame('#PRODUCT_COMMENTS_MODERATE_off', $page->selectors['moderateOff']);
+        $this->assertSame('button[name="submitModerate"]', $page->selectors['saveSettingsButton']);
+        $this->assertSame('#table-waiting-approval-productcomments-list tbody tr', $page->selectors['pendingRows']);
+        $this->assertSame('#table-approved-productcomments-list tbody tr', $page->selectors['approvedRows']);
+    }
+
+    public function testReviewTitleIsUniqueAndFitsTheColumn(): void
+    {
+        $class = 'PrestaFlow\\Library\\Pages\\v9\\BackOffice\\Modules\\ProductComments\\Page';
+        $first = $class::uniqueReviewTitle();
+
+        $this->assertMatchesRegularExpression('/^PrestaFlow review \d{8}-\d{6}-[a-f0-9]{6}$/', $first);
+        $this->assertNotSame($first, $class::uniqueReviewTitle());
+        $this->assertLessThanOrEqual(64, strlen($first));
+    }
 }

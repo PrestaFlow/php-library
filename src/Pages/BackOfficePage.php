@@ -157,6 +157,39 @@ class BackOfficePage extends CommonPage
             ->waitForNavigation(\HeadlessChromium\Page::DOM_CONTENT_LOADED);
     }
 
+    /**
+     * The URL a legacy list (HelperList) delete link goes to. Those links run
+     * confirm_link('', message, yes, no, url, '#') on click: a JS confirm()
+     * that a headless run cannot answer. Read the url argument instead (it
+     * carries the token) and navigate to it. Null when $onclick is not one.
+     */
+    public static function confirmLinkUrl(string $onclick): ?string
+    {
+        if (!str_contains($onclick, 'confirm_link(')
+            || !preg_match("/'((?:index\\.php)?\\?[^']+|[^']*index\\.php\\?[^']+)'/", $onclick, $m)) {
+            return null;
+        }
+
+        return html_entity_decode($m[1], ENT_QUOTES | ENT_HTML5);
+    }
+
+    /** $url made absolute against the back office URL $boUrl (.../admin-dev/). */
+    public static function resolveAdminUrl(string $boUrl, string $url): string
+    {
+        if (preg_match('#^https?://#i', $url)) {
+            return $url;
+        }
+
+        $parts = parse_url($boUrl);
+        $origin = ($parts['scheme'] ?? 'https') . '://' . ($parts['host'] ?? '')
+            . (isset($parts['port']) ? ':' . $parts['port'] : '');
+        if (str_starts_with($url, '/')) {
+            return $origin . $url;
+        }
+
+        return rtrim($boUrl, '/') . '/' . $url;
+    }
+
     public function goToSubMenu(string $parentSelector, string $linkSelector): void
     {
         // The sidebar sub-link is an <a> that may live inside a collapsed section
