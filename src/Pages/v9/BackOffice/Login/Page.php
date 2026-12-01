@@ -34,6 +34,21 @@ class Page extends BasePage
      */
     public ?bool $loginOutcomeSeen = null;
 
+    /**
+     * Plafond (ms) de l'attente du jeton d'un captcha invisible avant le clic
+     * de login() (voir waitForCaptchaToken()). 0 désactive l'attente.
+     */
+    public int $captchaTokenTimeout = 15000;
+
+    /** Intervalle (ms) entre deux lectures du champ du jeton. */
+    public int $captchaTokenInterval = 200;
+
+    /**
+     * Jeton du captcha à la dernière connexion de login() : true = rempli (ou
+     * pas de captcha), false = plafond atteint, champ vide, null = pas attendu.
+     */
+    public ?bool $captchaTokenSeen = null;
+
     public function defineSelectors()
     {
         return [
@@ -51,6 +66,9 @@ class Page extends BasePage
             // PS9: employee dropdown lives inside this container (collapsed by default).
             'headerEmployeeContainer' => '#header-employee-container',
             'logoutLink' => '#header_logout',
+            // Champs cachés où les captchas invisibles (Turnstile, reCAPTCHA,
+            // hCaptcha) déposent leur jeton, une fois le défi passé.
+            'captchaTokenInputs' => '[name="cf-turnstile-response"], [name="g-recaptcha-response"], [name="h-captcha-response"]',
         ];
     }
 
@@ -68,6 +86,7 @@ class Page extends BasePage
     {
         // Issue de CETTE connexion seulement : sans attente, elle reste inconnue.
         $this->loginOutcomeSeen = null;
+        $this->captchaTokenSeen = null;
         if ($email === null) {
             $email = $this->getGlobal('BO_EMAIL');
         }
@@ -84,6 +103,10 @@ class Page extends BasePage
 
         $this->setValue($this->getSelector('emailInput'), $email);
         $this->setValue($this->getSelector('passwordInput'), $password);
+
+        if ($this->captchaTokenTimeout > 0) {
+            $this->captchaTokenSeen = $this->waitForCaptchaToken($this->captchaTokenTimeout, $this->captchaTokenInterval);
+        }
 
         // Wait for navigation if login is successful
         if ($waitForNavigation) {
@@ -104,6 +127,34 @@ class Page extends BasePage
     protected function nowMs(): int
     {
         return intdiv(hrtime(true), 1_000_000);
+    }
+
+    /**
+     * Wait until an invisible captcha on the login form has written its token.
+     *
+     * Turnstile, reCAPTCHA and hCaptcha write their token into a hidden field
+     * (cf-turnstile-response, g-recaptcha-response, h-captcha-response) a
+     * moment after the page loads. A click before that posts an empty token,
+     * the shop refuses the login, and the error reads like wrong credentials.
+     *
+     * Without any such field the condition holds on the first poll, so a shop
+     * without a captcha pays one evaluate. On timeout the login is still
+     * submitted: its outcome reports the refusal, and captchaTokenSeen says why.
+     * This only waits for the widget: a challenge that needs a human (checkbox,
+     * puzzle) never fills the field. For a test shop, use the provider's test
+     * keys, which always pass.
+     */
+    public function waitForCaptchaToken(int $timeout = 15000, int $interval = 200): bool
+    {
+        return $this->waitForJsCondition(
+            sprintf(
+                '(function(){var f=Array.prototype.slice.call(document.querySelectorAll(%s));'
+                . 'return f.length === 0 || f.every(function(e){return (e.value || "").trim() !== "";});})()',
+                json_encode($this->getSelector('captchaTokenInputs'))
+            ),
+            $timeout,
+            $interval
+        );
     }
 
     /**
