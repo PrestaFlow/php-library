@@ -2,8 +2,8 @@
 
 namespace PrestaFlow\Library\Pages\v8\FrontOffice;
 
-use PrestaFlow\Library\Pages\Common\FrontOffice\Page as BasePage;
+use PrestaFlow\Library\Pages\v9\FrontOffice\Page as V9Page;
 
-class Page extends BasePage
+class Page extends V9Page
 {
 }
