@@ -213,8 +213,9 @@ JS;
      * promesse se résout toujours en une chaîne JSON : liste d'au plus MAX URL
      * (sans doublon, `data:` abrégé, 500 caractères au plus).
      *
-     * Cassée = `<img>` rendue (boîte de rendu, pas en visibility: hidden : une
-     * image masquée par un masque du checkpoint n'en est pas), dans la zone
+     * Cassée = `<img>` rendue (boîte de rendu d'au moins 4 px² — un pixel
+     * espion 1×1 ne compte pas —, ni en visibility: hidden — une image sous un
+     * masque du checkpoint n'en est pas —, ni en opacity: 0), dans la zone
      * (même calcul que WAIT_FOR_IMAGES), avec une source (`currentSrc` ou
      * attribut `src` non vide), `complete` et `naturalWidth` à 0 : la requête a
      * échoué. Une image `loading="lazy"` hors du viewport est ignorée hors
@@ -248,10 +249,14 @@ JS;
     };
     var candidates = [];
     Array.prototype.forEach.call(document.images, function (img) {
-      if (img.getClientRects().length === 0 || getComputedStyle(img).visibility === 'hidden') { return; }
+      if (img.getClientRects().length === 0) { return; }
+      var cs = getComputedStyle(img);
+      if (cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) { return; }
       if (!img.currentSrc && !img.getAttribute('src')) { return; }
       if (!img.complete || img.naturalWidth > 0) { return; }
       var r = img.getBoundingClientRect();
+      // pixel espion 1×1, image réduite à rien : sans effet sur la capture
+      if (r.width * r.height < 4) { return; }
       if (!hits(r, region)) { return; }
       if (ZONE !== 'full' && img.loading === 'lazy' && !hits(r, view)) { return; }
       candidates.push({ img: img, url: img.currentSrc || img.src });
