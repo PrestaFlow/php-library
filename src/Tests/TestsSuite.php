@@ -420,6 +420,63 @@ class TestsSuite implements OutputStates
         return $this;
     }
 
+    /**
+     * Skips the test declared just before on the given environments of the project (PrestaFlow
+     * sets PRESTAFLOW_ENVIRONMENT to the name of the environment a run targets: Production,
+     * Preprod…). Case and surrounding spaces do not count. The test still runs everywhere else,
+     * and wherever no environment is given (a run outside PrestaFlow, a project without any).
+     *
+     *     $this->it('pays with the new module', fn () => …)->skipOn('Production');
+     *     $this->it('…', fn () => …)->skipOn(['Production', 'Principal'], 'not deployed yet');
+     *
+     * @param string|list<string> $environments
+     */
+    public function skipOn(string|array $environments, ?string $reason = null): static
+    {
+        $index = array_key_last($this->tests);
+        if ($index === null) {
+            throw new \LogicException('skipOn() applies to the test declared just before it: call it after it().');
+        }
+
+        $names = [];
+        foreach ((array) $environments as $environment) {
+            $name = self::environmentKey((string) $environment);
+            if ($name === '') {
+                throw new \InvalidArgumentException('skipOn() takes environment names, not an empty string.');
+            }
+            $names[] = $name;
+        }
+
+        $this->tests[$index]['skipOn'] = $names;
+        $this->tests[$index]['skipOnReason'] = $reason;
+
+        return $this;
+    }
+
+    /** Name of the environment the run targets (PRESTAFLOW_ENVIRONMENT), '' when none is given. */
+    public static function currentEnvironment(): string
+    {
+        return trim((string) Env::get('PRESTAFLOW_ENVIRONMENT', ''));
+    }
+
+    private static function environmentKey(string $name): string
+    {
+        return mb_strtolower(trim($name));
+    }
+
+    /** Reason to skip this test on the current environment (skipOn()), null to run it. */
+    private function skippedOnEnvironment(array $test): ?string
+    {
+        $current = self::currentEnvironment();
+        if (empty($test['skipOn']) || $current === '' || !in_array(self::environmentKey($current), $test['skipOn'], true)) {
+            return null;
+        }
+
+        $reason = trim((string) ($test['skipOnReason'] ?? ''));
+
+        return sprintf('Skipped on %s%s', $current, $reason !== '' ? ': ' . $reason : '');
+    }
+
     public function todo(string $description, Closure $steps)
     {
         $reflection = new \ReflectionFunction($steps);
@@ -1617,6 +1674,11 @@ class TestsSuite implements OutputStates
                     } else if ($this->isSkippable($test) === true) {
                         $test['state'] = 'skip';
                         $this->stats['skips']++;
+                    } else if (($environmentSkip = $this->skippedOnEnvironment($test)) !== null) {
+                        // Planned on this environment: a skip with its reason, never a failure.
+                        $test['state'] = 'skip';
+                        $this->stats['skips']++;
+                        Expect::$expectMessage['skip'][] = $environmentSkip;
                     } else if ($this->isSkippableCauseFailed($test) === true) {
                         $test['state'] = 'skipped';
                         $this->stats['skippeds']++;
