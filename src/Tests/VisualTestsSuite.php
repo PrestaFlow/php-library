@@ -287,9 +287,14 @@ abstract class VisualTestsSuite extends TestsSuite
             'excludeDevices' => [], 'masks' => [],
             'menu' => null, 'auth' => true, 'hide' => [],
             'imagesTimeout' => null,
+            'reloadOnBrokenImages' => null,
         ], $cp);
         // Attente des images avant la capture (ms) : null = CommonPage::visualImagesTimeout().
         $cp['imagesTimeout'] = is_numeric($cp['imagesTimeout']) ? max(0, (int) $cp['imagesTimeout']) : null;
+        // Relance unique de la page sur image cassée : null = CommonPage::visualReloadOnBrokenImages().
+        $cp['reloadOnBrokenImages'] = is_bool($cp['reloadOnBrokenImages'])
+            ? $cp['reloadOnBrokenImages']
+            : (is_scalar($cp['reloadOnBrokenImages']) ? filter_var($cp['reloadOnBrokenImages'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) : null);
         $cp['auth'] = (bool) $cp['auth'];
         $cp['hide'] = array_values(array_filter(array_map('trim', array_filter((array) $cp['hide'], 'is_string')), static fn (string $s) => $s !== ''));
         $cp['threshold'] = $hasThreshold ? max(0.5, min(1.0, (float) $cp['threshold'])) : null;
@@ -580,17 +585,7 @@ abstract class VisualTestsSuite extends TestsSuite
      */
     protected function captureCheckpoint(object $page, array $cp, string $scope, bool $samePage): void
     {
-        if ($page->waitForStable() === false) {
-            Expect::setWarning(self::UNSTABLE_WARNING);
-        }
-        if ($cp['waitFor']) {
-            $page->waitVisible($cp['waitFor']);
-        }
-        if ($cp['scrollBelow'] && $cp['zone'] === 'viewport') {
-            $page->scrollBelow($cp['scrollBelow']); // remet d'abord le scroll en haut
-        } elseif ($samePage) {
-            $page->scrollToTop(); // ne pas hériter du scroll du checkpoint précédent
-        }
+        $this->prepareCapture($page, $cp, $samePage);
         $page->visualCheckpoint(
             $scope.'.'.$cp['name'],
             $cp['zone'] === 'element' ? $cp['selector'] : null,
@@ -602,7 +597,31 @@ abstract class VisualTestsSuite extends TestsSuite
             $cp['hide'],
             $this->freezesTransitions(),
             $cp['imagesTimeout'],
+            $cp['reloadOnBrokenImages'],
+            // Page rechargée pour des images cassées : même préparatif ; le
+            // défilement repart du haut (Chrome peut restaurer celui d'avant).
+            fn () => $this->prepareCapture($page, $cp, true),
         );
+    }
+
+    /**
+     * Préparatif d'une capture, sur la page du checkpoint : stabilité,
+     * waitFor, défilement sous l'élément (`scrollBelow`) ou en haut si la page
+     * a déjà servi ($samePage). Rejoué après une relance pour images cassées.
+     */
+    protected function prepareCapture(object $page, array $cp, bool $samePage): void
+    {
+        if ($page->waitForStable() === false) {
+            Expect::setWarning(self::UNSTABLE_WARNING);
+        }
+        if ($cp['waitFor']) {
+            $page->waitVisible($cp['waitFor']);
+        }
+        if ($cp['scrollBelow'] && $cp['zone'] === 'viewport') {
+            $page->scrollBelow($cp['scrollBelow']); // remet d'abord le scroll en haut
+        } elseif ($samePage) {
+            $page->scrollToTop(); // ne pas hériter du scroll du checkpoint précédent
+        }
     }
 
     /**
