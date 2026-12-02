@@ -245,4 +245,33 @@ final class ResultsJsonVisualBlockTest extends TestCase
         $this->assertFalse($visual[1]['updated']);
         $this->assertFalse($visual[2]['updated']);
     }
+
+    /** Images restées cassées sur la capture : listées, sans toucher au statut. */
+    public function testVisualBlockCarriesBrokenImages(): void
+    {
+        $suite = new class (loadGlobals: false, getBrowser: false) extends TestsSuite {
+        };
+        $suite->it('capture visuelle : images cassées', function () {
+            TestsSuite::recordVisualResult([
+                'name' => 'scene.header', 'tag' => 'auto-v9-1280x720-fr', 'status' => 'fail',
+                'score' => 0.99, 'threshold' => 0.99, 'reference' => '/tmp/visual-baseline/a.png',
+                'actual' => '/tmp/prestaflow/screens/actual/a.png', 'diff' => '/tmp/prestaflow/screens/diff/a.png',
+                'broken_images' => ['https://shop.test/img/logo.png'],
+                'broken_images_reload' => ['first' => ['https://shop.test/img/logo.png'], 'reloaded' => true, 'skipped' => null, 'error' => null],
+            ]);
+            TestsSuite::recordVisualResult([
+                'name' => 'scene.legacy', 'tag' => null, 'status' => 'pass',
+                'score' => 1.0, 'threshold' => 0.99, 'reference' => null, 'actual' => null, 'diff' => null,
+            ]);
+        });
+        $suite->run();
+
+        $visual = json_decode(json_encode($suite->results(false)), true)['tests'][0]['visual'];
+
+        $this->assertSame('fail', $visual[0]['status']);
+        $this->assertSame(['https://shop.test/img/logo.png'], $visual[0]['broken_images']);
+        $this->assertTrue($visual[0]['broken_images_reloaded']);
+        $this->assertSame([], $visual[1]['broken_images']);
+        $this->assertFalse($visual[1]['broken_images_reloaded']);
+    }
 }
