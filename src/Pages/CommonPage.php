@@ -65,6 +65,8 @@ class CommonPage
 
     /** Raisons pour lesquelles une page aux images cassées n'est pas rechargée (visualReloadBlocker()). */
     public const RELOAD_DISABLED = 'rechargement désactivé';
+    public const RELOAD_NOT_REQUESTED = 'rechargement non demandé';
+    public const RELOAD_ALREADY_BROKEN = 'images déjà en erreur après rechargement';
     public const RELOAD_BLOCKED_FORM = 'page issue d\'un formulaire';
     public const RELOAD_BLOCKED_URL = 'adresse non rechargeable';
     public const RELOAD_BLOCKED_UNKNOWN = 'historique de navigation illisible';
@@ -1214,15 +1216,19 @@ class CommonPage
      * brut (clé `images`), hors du bloc results.json.
      *
      * Images cassées : après cette attente, une `<img>` de la zone dont la
-     * requête a échoué (brokenVisualImages()) fait recharger la page UNE fois
-     * avant la capture (visualReloadBlocker() : jamais une page issue d'un
-     * formulaire), puis tout le préparatif est refait (élément, gel, masques,
-     * hide, attente des images). Après la relance : $afterReload s'il est
-     * donné (VisualTestsSuite y refait stabilité, waitFor et défilement),
-     * sinon waitForStable() et le défilement d'avant la relance.
-     * $reloadOnBrokenImages : null = visualReloadOnBrokenImages()
-     * (PRESTAFLOW_VISUAL_RELOAD_BROKEN_IMAGES, activée par défaut), false = pas
-     * de relance. Des images encore cassées n'empêchent pas la capture ni ne
+     * requête a échoué (brokenVisualImages()) peut faire recharger la page UNE
+     * fois avant la capture (reloadSkipReason() : jamais une page issue d'un
+     * formulaire, ni pour des images déjà restées cassées après une relance de
+     * ce run), puis tout le préparatif est refait (élément, gel, masques, hide,
+     * attente des images). Après la relance : $afterReload s'il est donné
+     * (VisualTestsSuite y refait stabilité et waitFor), sinon waitForStable() ;
+     * puis le défilement d'avant la relance est rétabli.
+     * Relance automatique seulement avec $afterReload (suites visuelles, page
+     * ouverte par son adresse) : appelé depuis un scénario, où la page peut
+     * porter un état posé par un clic (perdu au rechargement), visualCheckpoint()
+     * ne recharge que si $reloadOnBrokenImages vaut true. false = jamais ;
+     * null = PRESTAFLOW_VISUAL_RELOAD_BROKEN_IMAGES (activée par défaut) dans
+     * une suite visuelle. Des images encore cassées n'empêchent pas la capture ni ne
      * changent le statut : leurs URL vont dans `broken_images` (résultat brut
      * et bloc results.json), la relance dans `broken_images_reload` (brut), et
      * le test porte un avertissement (IMAGES_WARNING_PREFIX).
@@ -1254,12 +1260,13 @@ class CommonPage
         $refPath = \PrestaFlow\Library\Utils\Screenshots::referencePath($file, create: true);
 
         $hide = array_values(array_filter(array_map('trim', $hide)));
-        $reloadAllowed = self::visualReloadOnBrokenImages($reloadOnBrokenImages);
         $reload = null;
+        // Avertissement d'avant la 1re passe : celui d'une passe abandonnée pour relance ne reste pas.
+        $warningBefore = (string) Expect::$latestWarning;
         // Images cassées avant la 1re capture : true = relance possible, la capture attend.
-        $onBroken = function (array $broken) use (&$reload, $reloadAllowed): bool {
+        $onBroken = function (array $broken) use (&$reload, $reloadOnBrokenImages, $afterReload): bool {
             $reload = ['first' => $broken, 'reloaded' => false, 'skipped' => null, 'error' => null];
-            $reload['skipped'] = $reloadAllowed ? $this->visualReloadBlocker() : self::RELOAD_DISABLED;
+            $reload['skipped'] = $this->reloadSkipReason($broken, $reloadOnBrokenImages, $afterReload !== null);
 
             return $reload['skipped'] === null;
         };
@@ -1267,9 +1274,15 @@ class CommonPage
         $shot = $this->captureVisualZone($actualPath, $selector, $fullPage, $masks, $hide, $freezeTransitions, $imagesTimeoutMs, $onBroken);
         if (!$shot['captured']) {
             // Une seule relance par checkpoint : la 2e passe capture quoi qu'il arrive.
+            Expect::setWarning($warningBefore);
             $reload['reloaded'] = true;
             $reload['error'] = $this->reloadAfterBrokenImages($afterReload);
             $shot = $this->captureVisualZone($actualPath, $selector, $fullPage, $masks, $hide, $freezeTransitions, $imagesTimeoutMs, null);
+            // encore cassées après relance : en erreur permanente, plus de relance pour elles dans ce run
+            \PrestaFlow\Library\Tests\TestsSuite::$persistentBrokenImages = array_values(array_unique(array_merge(
+                \PrestaFlow\Library\Tests\TestsSuite::$persistentBrokenImages,
+                $shot['broken']
+            )));
         }
         ['images' => $images, 'origin' => $origin, 'broken' => $broken] = $shot;
         $brokenWarning = self::brokenImagesWarning($broken, $reload);
@@ -1441,13 +1454,37 @@ class CommonPage
     }
 
     /**
-     * Relance de la page pour des images cassées (reloadForVisualImages()),
-     * puis préparatif d'avant capture : $afterReload s'il est donné, sinon
-     * waitForStable() et retour au défilement d'avant la relance. Ne lève pas
-     * pour la relance elle-même : son échec (délai de navigation) est renvoyé,
-     * et la capture part quand même.
+     * Raison de ne pas recharger pour ces images cassées, ou null : relance
+     * coupée (option false, ou variable d'environnement dans une suite),
+     * non demandée (scénario sans $afterReload ni option true), images toutes
+     * déjà restées cassées après une relance de ce run, puis la garde de la
+     * page (visualReloadBlocker()).
      *
-     * @return string|null message d'échec de la relance, null si elle a abouti
+     * @param list<string> $broken
+     */
+    private function reloadSkipReason(array $broken, ?bool $option, bool $suitePreparation): ?string
+    {
+        if ($option === false || ($option === null && $suitePreparation && !self::visualReloadOnBrokenImages())) {
+            return self::RELOAD_DISABLED;
+        }
+        if ($option === null && !$suitePreparation) {
+            return self::RELOAD_NOT_REQUESTED;
+        }
+        if (array_diff($broken, \PrestaFlow\Library\Tests\TestsSuite::$persistentBrokenImages) === []) {
+            return self::RELOAD_ALREADY_BROKEN;
+        }
+
+        return $this->visualReloadBlocker();
+    }
+
+    /**
+     * Relance de la page pour des images cassées (reloadForVisualImages()),
+     * puis préparatif d'avant capture ($afterReload s'il est donné, sinon
+     * waitForStable()) et retour au défilement d'avant la relance. Ne lève
+     * pas : l'échec de la relance (délai de navigation) ou du préparatif est
+     * renvoyé, et la capture part quand même.
+     *
+     * @return string|null message d'échec, null si tout a abouti
      */
     private function reloadAfterBrokenImages(?\Closure $afterReload): ?string
     {
@@ -1459,12 +1496,17 @@ class CommonPage
             $error = $e->getMessage() !== '' ? $e->getMessage() : get_class($e);
         }
 
-        if ($afterReload !== null) {
-            $afterReload();
-
-            return $error;
+        try {
+            if ($afterReload !== null) {
+                $afterReload();
+            } else {
+                $this->waitForStable();
+            }
+        } catch (\Throwable $e) {
+            // préparatif raté (waitFor absent…) : noté, la capture part quand même
+            $message = $e->getMessage() !== '' ? $e->getMessage() : get_class($e);
+            $error = $error === null ? $message : $error.' ; '.$message;
         }
-        $this->waitForStable();
         try {
             $this->getPage()->evaluate(sprintf('window.scrollTo(%d, %d)', (int) round($scrollX), (int) round($scrollY)))->getReturnValue();
         } catch (\Throwable $e) {

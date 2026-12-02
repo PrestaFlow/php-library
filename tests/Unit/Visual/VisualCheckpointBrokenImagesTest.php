@@ -29,6 +29,7 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
         chdir($this->tmpDir);
 
         TestsSuite::$visualResults = [];
+        TestsSuite::$persistentBrokenImages = [];
         Expect::setWarning('');
         $this->clearEnv();
     }
@@ -37,6 +38,7 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
     {
         chdir($this->cwd);
         TestsSuite::$visualResults = [];
+        TestsSuite::$persistentBrokenImages = [];
         Expect::setWarning('');
         $this->clearEnv();
     }
@@ -61,6 +63,8 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
             public array $log = [];
             public int $reloads = 0;
             public int $blockerCalls = 0;
+            /** Rapports successifs du script d'attente des images (le dernier se répète). */
+            public array $waits = [];
 
             public function __construct($locale, $version, $options, public array $broken, public ?string $blocker, public ?\Throwable $reloadError, public array $scroll)
             {
@@ -98,7 +102,9 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
                     return json_encode($next);
                 }
                 if (str_contains($js, 'pendingSources')) {
-                    return json_encode(['timedOut' => false, 'waitedMs' => 50, 'images' => 3, 'pending' => 0, 'failed' => 0, 'fonts' => true]);
+                    $wait = count($this->waits) > 1 ? array_shift($this->waits) : ($this->waits[0] ?? []);
+
+                    return json_encode($wait + ['timedOut' => false, 'waitedMs' => 50, 'images' => 3, 'pending' => 0, 'failed' => 0, 'fonts' => true]);
                 }
                 if (str_contains($js, 'window.innerWidth, window.innerHeight')) {
                     return [1280, 720];
@@ -239,7 +245,7 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
     {
         $url = 'https://shop.test/img/logo.png';
         $page = $this->makePage([[$url], []], scroll: [0, 350]);
-        $page->visualCheckpoint('hdr', null, null, false, 'auto', ['.carousel'], null, ['.popup'], true);
+        $page->visualCheckpoint('hdr', null, null, false, 'auto', ['.carousel'], null, ['.popup'], true, null, true);
 
         $this->assertSame(1, $page->reloads);
         $shots = self::shots($page);
@@ -267,7 +273,7 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
     public function test_element_is_awaited_again_after_the_reload(): void
     {
         $page = $this->makePage([['https://shop.test/a.png'], []]);
-        $page->visualCheckpoint('footer', '#footer', null, true);
+        $page->visualCheckpoint('footer', '#footer', null, true, 'auto', [], null, [], false, null, true);
 
         $reload = array_search('RELOAD', $page->log, true);
         $elements = self::indexes($page, fn ($e) => $e === 'ELEMENT #footer');
@@ -279,7 +285,7 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
     {
         $urls = ['https://shop.test/img/logo.png', 'https://shop.test/img/truck.svg'];
         $page = $this->makePage([$urls]);
-        $page->visualCheckpoint('hdr', null, null, true);
+        $page->visualCheckpoint('hdr', null, null, true, 'auto', [], null, [], false, null, true);
 
         $this->assertSame(1, $page->reloads, 'une seule relance par checkpoint');
         $this->assertCount(1, self::shots($page));
@@ -334,17 +340,19 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
         $_ENV[self::ENV] = 'n\'importe quoi';
         $this->assertTrue(CommonPage::visualReloadOnBrokenImages(), 'valeur illisible : défaut');
 
+        // suite visuelle (préparatif d'après relance fourni) : la variable coupe la relance
         $_ENV[self::ENV] = '0';
         $page = $this->makePage([['https://shop.test/a.png']]);
-        $page->visualCheckpoint('hdr', null, null, false);
+        $page->visualCheckpoint('hdr', null, null, false, 'auto', [], null, [], false, null, null, function () {});
         $this->assertSame(0, $page->reloads);
+        $this->assertSame(CommonPage::RELOAD_DISABLED, TestsSuite::$visualResults[0]['broken_images_reload']['skipped']);
     }
 
     public function test_a_page_that_must_not_be_reloaded_is_captured_as_is(): void
     {
         $reason = CommonPage::RELOAD_BLOCKED_FORM;
         $page = $this->makePage([['https://shop.test/a.png']], $reason);
-        $page->visualCheckpoint('hdr', null, null, false);
+        $page->visualCheckpoint('hdr', null, null, false, 'auto', [], null, [], false, null, true);
 
         $this->assertSame(0, $page->reloads);
         $this->assertCount(1, self::shots($page));
@@ -355,7 +363,7 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
     public function test_a_failed_reload_still_captures(): void
     {
         $page = $this->makePage([['https://shop.test/a.png']], null, new \RuntimeException('Navigation timed out'));
-        $page->visualCheckpoint('hdr', null, null, false);
+        $page->visualCheckpoint('hdr', null, null, false, 'auto', [], null, [], false, null, true);
 
         $this->assertSame(1, $page->reloads);
         $this->assertCount(1, self::shots($page));
@@ -377,7 +385,88 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
         $this->assertSame(1, $calls);
         $reload = array_search('RELOAD', $page->log, true);
         $this->assertSame('AFTER', $page->log[$reload + 1]);
-        $this->assertEmpty(array_filter($page->log, fn ($e) => str_contains($e, 'window.scrollTo(0, 350)')));
+        $this->assertSame(0, count(array_filter($page->log, fn ($e) => $e === 'STABLE')), 'pas de stabilité par défaut en plus');
+        // le défilement relevé avant la relance est rétabli après le préparatif
+        $scroll = self::indexes($page, fn ($e) => str_contains($e, 'window.scrollTo(0, 350)'));
+        $this->assertCount(1, $scroll);
+        $this->assertGreaterThan($reload + 1, $scroll[0]);
+    }
+
+    /** Scénario (sans préparatif d'après relance) : pas de relance sans demande explicite. */
+    public function test_scenario_capture_does_not_reload_unless_asked(): void
+    {
+        $page = $this->makePage([['https://shop.test/a.png']]);
+        $page->visualCheckpoint('hdr', null, null, false);
+
+        $this->assertSame(0, $page->reloads);
+        $this->assertSame(0, $page->blockerCalls);
+        $this->assertSame(['https://shop.test/a.png'], TestsSuite::$visualResults[0]['broken_images']);
+        $this->assertSame(CommonPage::RELOAD_NOT_REQUESTED, TestsSuite::$visualResults[0]['broken_images_reload']['skipped']);
+        $this->assertStringContainsString(CommonPage::RELOAD_NOT_REQUESTED, Expect::$latestWarning);
+    }
+
+    /** Suite visuelle (préparatif fourni) : relance par défaut. */
+    public function test_suite_capture_reloads_by_default(): void
+    {
+        $page = $this->makePage([['https://shop.test/a.png'], []]);
+        $page->visualCheckpoint('hdr', null, null, false, 'auto', [], null, [], false, null, null, function () {});
+
+        $this->assertSame(1, $page->reloads);
+        $this->assertSame([], TestsSuite::$visualResults[0]['broken_images']);
+    }
+
+    /** Une image restée cassée après une relance ne fait plus recharger les checkpoints suivants. */
+    public function test_permanently_broken_image_is_reloaded_for_only_once_per_run(): void
+    {
+        $url = 'https://shop.test/img/footer-icon.png';
+        $first = $this->makePage([[$url]]);
+        $first->visualCheckpoint('header', null, null, false, 'auto', [], null, [], false, null, true);
+        $second = $this->makePage([[$url]]);
+        $second->visualCheckpoint('footer', null, null, false, 'auto', [], null, [], false, null, true);
+
+        $this->assertSame(1, $first->reloads + $second->reloads);
+        $this->assertSame([$url], TestsSuite::$persistentBrokenImages);
+        $this->assertSame(CommonPage::RELOAD_ALREADY_BROKEN, TestsSuite::$visualResults[1]['broken_images_reload']['skipped']);
+        $this->assertSame([$url], TestsSuite::$visualResults[1]['broken_images']);
+
+        // une nouvelle image cassée, elle, fait encore recharger
+        $third = $this->makePage([[$url, 'https://shop.test/img/logo.png']]);
+        $third->visualCheckpoint('home', null, null, false, 'auto', [], null, [], false, null, true);
+        $this->assertSame(1, $third->reloads);
+    }
+
+    public function test_persistent_broken_images_are_cleared_when_a_suite_runs(): void
+    {
+        TestsSuite::$persistentBrokenImages = ['https://shop.test/a.png'];
+        $suite = new class (loadGlobals: false, getBrowser: false) extends TestsSuite {
+        };
+        $suite->it('rien', function () {});
+        $suite->run();
+
+        $this->assertSame([], TestsSuite::$persistentBrokenImages);
+    }
+
+    public function test_a_failing_after_reload_preparation_still_captures(): void
+    {
+        $page = $this->makePage([['https://shop.test/a.png'], []]);
+        $page->visualCheckpoint('hdr', null, null, false, 'auto', [], null, [], false, null, null, function () {
+            throw new \RuntimeException('waitFor introuvable');
+        });
+
+        $this->assertCount(1, self::shots($page));
+        $this->assertSame('waitFor introuvable', TestsSuite::$visualResults[0]['broken_images_reload']['error']);
+    }
+
+    /** L'avertissement des images de la 1re passe (abandonnée) ne reste pas sur le test. */
+    public function test_first_pass_warning_is_dropped_before_the_second_pass(): void
+    {
+        Expect::setWarning('Avertissement d\'avant');
+        $page = $this->makePage([['https://shop.test/a.png'], []]);
+        $page->waits = [['timedOut' => true, 'pending' => 1, 'pendingSources' => ['slow.png']], []];
+        $page->visualCheckpoint('hdr', null, null, false, 'auto', [], null, [], false, null, true);
+
+        $this->assertSame(1, $page->reloads);
+        $this->assertSame('Avertissement d\'avant', Expect::$latestWarning);
     }
 
     /** Règle de relance : adresse http(s) atteinte autrement que par un formulaire. */
@@ -420,6 +509,23 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
         $this->assertSame([], $page->brokenVisualImages('viewport', null));
     }
 
+    /** Page non stabilisée : avertissement ajouté à l'existant, sans l'écraser ni le doubler. */
+    public function test_unstable_warning_is_appended_not_overwritten(): void
+    {
+        $suite = new class (loadGlobals: false, getBrowser: false) extends VisualTestsSuite {
+            protected function importVisualPage(): void {}
+            public function prepare(object $page): void { $this->prepareCapture($page, VisualTestsSuite::normalize(['name' => 'a']), false); }
+        };
+        $page = new class {
+            public function waitForStable(): bool { return false; }
+        };
+        Expect::setWarning('Autre');
+        $suite->prepare($page);
+        $suite->prepare($page);
+
+        $this->assertSame('Autre '.VisualTestsSuite::UNSTABLE_WARNING, Expect::$latestWarning);
+    }
+
     public function test_checkpoint_option_is_normalized(): void
     {
         $this->assertNull(VisualTestsSuite::normalize(['name' => 'a'])['reloadOnBrokenImages']);
@@ -431,7 +537,8 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
 
     /**
      * La suite passe l'option du checkpoint et, pour l'après-relance, son propre
-     * préparatif : stabilité, waitFor, défilement sous l'élément ou en haut.
+     * préparatif : stabilité et waitFor (le défilement d'avant la relance est
+     * rétabli par visualCheckpoint()).
      */
     public function test_suite_passes_the_option_and_its_own_preparation_after_reload(): void
     {
@@ -469,8 +576,9 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
         $this->assertFalse($page->args[10]);
         $this->assertInstanceOf(\Closure::class, $page->args[11]);
         $this->assertSame(
-            ['goto', 'stable', 'waitFor #main', 'scrollBelow #header', 'capture', 'stable', 'waitFor #main', 'scrollBelow #header'],
-            $page->log
+            ['goto', 'stable', 'waitFor #main', 'scrollBelow #header', 'capture', 'stable', 'waitFor #main'],
+            $page->log,
+            'après la relance : pas de défilement imposé, visualCheckpoint() rétablit celui d\'avant'
         );
     }
 }

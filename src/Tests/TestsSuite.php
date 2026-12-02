@@ -109,6 +109,16 @@ class TestsSuite implements OutputStates
     /** Résultats de régression visuelle du run courant (alimentés par CommonPage::visualCheckpoint). */
     public static array $visualResults = [];
 
+    /**
+     * URL d'images encore cassées APRÈS une relance de la page
+     * (CommonPage::visualCheckpoint()) : en erreur permanente sur la boutique,
+     * elles ne font plus recharger les checkpoints suivants. Vidé au début de
+     * chaque run().
+     *
+     * @var list<string>
+     */
+    public static array $persistentBrokenImages = [];
+
     public static function recordVisualResult(array $result): void
     {
         self::$visualResults[] = $result;
@@ -1614,6 +1624,8 @@ class TestsSuite implements OutputStates
         $this->cli = $cli;
         $this->output = $output;
         $this->outputMode = $mode;
+        // images cassées en permanence : propres à ce run
+        self::$persistentBrokenImages = [];
 
         if (!empty($section) && $sectionOutput !== null) {
             $this->outputSections[$section] = $sectionOutput;

@@ -74,7 +74,7 @@ namespace PrestaFlow\Tests\Browser {
                     $png();
                     return;
                 }
-                if ($path === '/always.png' || $path === '/hidden.png' || $path === '/lazy.png') {
+                if (in_array($path, ['/always.png', '/hidden.png', '/lazy.png', '/pixel.png', '/transparent.png'], true)) {
                     http_response_code(503);
                     return;
                 }
@@ -93,7 +93,8 @@ namespace PrestaFlow\Tests\Browser {
                 if ($path === '/flaky') {
                     echo '<header><img id="logo" alt="Logo de la boutique" src="/flaky.png?k='.$key.'"><img alt="ok" src="/ok.png"></header>';
                 } elseif ($path === '/always') {
-                    echo '<header><img id="logo" alt="Logo de la boutique" src="/always.png?k='.$key.'"><img alt="ok" src="/ok.png"></header>';
+                    echo '<header><img id="logo" alt="Logo de la boutique" src="/always.png?k='.$key.'"><img alt="ok" src="/ok.png"></header>'
+                        .'<button id="open" onclick="document.body.classList.add(\'menu-ouvert\')">Menu</button>';
                 } elseif ($path === '/mixed') {
                     echo '<img id="visible" alt="cassée" src="/always.png?k=mixed">'
                         .'<img alt="ok" src="/ok.png">'
@@ -101,10 +102,23 @@ namespace PrestaFlow\Tests\Browser {
                         .'<img alt="sans attribut">'
                         .'<img alt="masquée" style="display:none" src="/hidden.png">'
                         .'<img alt="svg" src="/icon.svg" style="width:20px">'
+                        .'<img alt="" src="/pixel.png" width="1" height="1">'
+                        .'<img alt="transparente" style="opacity:0;width:50px;height:50px" src="/transparent.png">'
                         .'<div style="height:3000px"></div>'
                         .'<img alt="lazy" loading="lazy" src="/lazy.png">';
                 } elseif ($path === '/form') {
                     echo '<form method="post" action="/posted?k='.$key.'"><input name="a" value="1"><button>Envoyer</button></form>';
+                } elseif ($path === '/form302') {
+                    echo '<form method="post" action="/redirect?k='.$key.'"><input name="a" value="1"><button>Envoyer</button></form>';
+                } elseif ($path === '/redirect') {
+                    header('Location: /landing?k='.$key, true, 302);
+                    return;
+                } elseif ($path === '/landing') {
+                    echo '<p>Merci</p><img alt="cassée" src="/always.png?k='.$key.'">';
+                } elseif ($path === '/formget') {
+                    echo '<form method="get" action="/results"><input name="k" value="'.$key.'"><button>Chercher</button></form>';
+                } elseif ($path === '/results') {
+                    echo '<p>Résultats</p><img alt="cassée" src="/always.png?k='.$key.'">';
                 } elseif ($path === '/posted') {
                     echo '<p>Message envoyé</p><img alt="cassée" src="/always.png?k='.$key.'">';
                 }
@@ -136,6 +150,7 @@ namespace PrestaFlow\Tests\Browser {
             @mkdir($this->tmpDir, 0777, true);
             chdir($this->tmpDir);
             TestsSuite::$visualResults = [];
+            TestsSuite::$persistentBrokenImages = [];
             Expect::setWarning('');
         }
 
@@ -195,7 +210,9 @@ namespace PrestaFlow\Tests\Browser {
             $key = 'f'.bin2hex(random_bytes(4));
             $page = $this->open('/flaky?k='.$key);
 
-            $page->visualCheckpoint('hdr', 'header', null, true);
+            $started = microtime(true);
+            $page->visualCheckpoint('hdr', 'header', null, true, 'auto', [], null, [], false, null, true);
+            $withReload = microtime(true) - $started;
 
             $this->assertSame(2, self::hits('flaky-'.$key), 'page rechargée une fois');
             $this->assertSame(2, self::hits('flaky.png-'.$key));
@@ -210,6 +227,27 @@ namespace PrestaFlow\Tests\Browser {
             $this->assertSame('', Expect::$latestWarning);
             [$width, $height] = getimagesize($result['actual']);
             $this->assertGreaterThanOrEqual(56, $height, 'logo à sa taille dans la capture');
+
+            // même capture, page saine : durée sans relance, pour mesurer le surcoût
+            $started = microtime(true);
+            $page->visualCheckpoint('hdr2', 'header', null, true, 'auto', [], null, [], false, null, true);
+            $withoutReload = microtime(true) - $started;
+            fwrite(STDERR, sprintf("\n[mesure] checkpoint avec relance %.0f ms, sans relance %.0f ms\n", $withReload * 1000, $withoutReload * 1000));
+        }
+
+        public function test_suite_preparation_triggers_the_reload_by_default(): void
+        {
+            $key = 's'.bin2hex(random_bytes(4));
+            $page = $this->open('/flaky?k='.$key);
+            $prepared = 0;
+
+            $page->visualCheckpoint('hdr', null, null, false, 'auto', [], null, [], false, null, null, function () use (&$prepared) {
+                $prepared++;
+            });
+
+            $this->assertSame(1, $prepared);
+            $this->assertSame(2, self::hits('flaky-'.$key));
+            $this->assertSame([], TestsSuite::$visualResults[0]['broken_images']);
         }
 
         public function test_image_always_failing_is_reported_after_a_single_reload(): void
@@ -217,7 +255,7 @@ namespace PrestaFlow\Tests\Browser {
             $key = 'a'.bin2hex(random_bytes(4));
             $page = $this->open('/always?k='.$key);
 
-            $page->visualCheckpoint('hdr', null, null, false);
+            $page->visualCheckpoint('hdr', null, null, false, 'auto', [], null, [], false, null, true);
 
             $this->assertSame(2, self::hits('always-'.$key), 'une seule relance');
             $result = TestsSuite::$visualResults[0];
@@ -225,6 +263,27 @@ namespace PrestaFlow\Tests\Browser {
             $this->assertSame([$this->url('/always.png?k='.$key)], $result['broken_images']);
             $this->assertTrue($result['broken_images_reload']['reloaded']);
             $this->assertStringStartsWith(CommonPage::IMAGES_WARNING_PREFIX.' : 1 en erreur après rechargement (always.png)', Expect::$latestWarning);
+
+            // 2e checkpoint, même image en erreur permanente : plus de relance
+            $page->visualCheckpoint('footer', null, null, false, 'auto', [], null, [], false, null, true);
+            $this->assertSame(2, self::hits('always-'.$key), 'pas de 2e relance');
+            $this->assertSame(CommonPage::RELOAD_ALREADY_BROKEN, TestsSuite::$visualResults[1]['broken_images_reload']['skipped']);
+        }
+
+        /** Scénario : un état posé par un clic ne doit pas être perdu par une relance. */
+        public function test_scenario_capture_keeps_the_page_state_and_does_not_reload(): void
+        {
+            $key = 'c'.bin2hex(random_bytes(4));
+            $page = $this->open('/always?k='.$key);
+            Page::$chromePage->evaluate('document.getElementById("open").click()');
+
+            $page->visualCheckpoint('menu', null, null, false);
+
+            $this->assertSame(1, self::hits('always-'.$key), 'pas de rechargement');
+            $this->assertTrue(Page::$chromePage->evaluate('document.body.classList.contains("menu-ouvert")')->getReturnValue(), 'état du clic conservé');
+            $result = TestsSuite::$visualResults[0];
+            $this->assertSame([$this->url('/always.png?k='.$key)], $result['broken_images']);
+            $this->assertSame(CommonPage::RELOAD_NOT_REQUESTED, $result['broken_images_reload']['skipped']);
         }
 
         public function test_page_reached_by_a_post_form_is_not_reloaded(): void
@@ -233,18 +292,47 @@ namespace PrestaFlow\Tests\Browser {
             $page = $this->open('/form?k='.$key);
             $this->assertNull($page->blocker(), 'page atteinte par son adresse : rechargeable');
 
-            $chrome = Page::$chromePage;
-            $chrome->evaluate('document.forms[0].submit()');
-            $chrome->waitForReload(\HeadlessChromium\Page::DOM_CONTENT_LOADED, 10000);
+            $this->submit();
             $this->assertSame(CommonPage::RELOAD_BLOCKED_FORM, $page->blocker());
 
-            $page->visualCheckpoint('posted', null, null, false);
+            $page->visualCheckpoint('posted', null, null, false, 'auto', [], null, [], false, null, true);
 
             $this->assertSame(1, self::hits('posted-'.$key), 'le POST n\'est pas rejoué');
             $result = TestsSuite::$visualResults[0];
             $this->assertSame([$this->url('/always.png?k='.$key)], $result['broken_images']);
             $this->assertFalse($result['broken_images_reload']['reloaded']);
             $this->assertSame(CommonPage::RELOAD_BLOCKED_FORM, $result['broken_images_reload']['skipped']);
+        }
+
+        public function test_page_reached_by_post_then_redirect_is_not_reloaded(): void
+        {
+            $key = 'r'.bin2hex(random_bytes(4));
+            $page = $this->open('/form302?k='.$key);
+            $this->submit();
+            $this->assertStringContainsString('/landing', Page::$chromePage->getCurrentUrl());
+
+            $this->assertSame(CommonPage::RELOAD_BLOCKED_FORM, $page->blocker());
+            $page->visualCheckpoint('landing', null, null, false, 'auto', [], null, [], false, null, true);
+            $this->assertSame(1, self::hits('landing-'.$key));
+            $this->assertSame(1, self::hits('redirect-'.$key));
+        }
+
+        public function test_page_reached_by_a_get_form_is_not_reloaded_either(): void
+        {
+            $key = 'g'.bin2hex(random_bytes(4));
+            $page = $this->open('/formget?k='.$key);
+            $this->submit();
+
+            $this->assertSame(CommonPage::RELOAD_BLOCKED_FORM, $page->blocker());
+            $page->visualCheckpoint('results', null, null, false, 'auto', [], null, [], false, null, true);
+            $this->assertSame(1, self::hits('results-'.$key));
+        }
+
+        private function submit(): void
+        {
+            $chrome = Page::$chromePage;
+            $chrome->evaluate('document.forms[0].submit()');
+            $chrome->waitForReload(\HeadlessChromium\Page::DOM_CONTENT_LOADED, 10000);
         }
     }
 }

@@ -598,24 +598,29 @@ abstract class VisualTestsSuite extends TestsSuite
             $this->freezesTransitions(),
             $cp['imagesTimeout'],
             $cp['reloadOnBrokenImages'],
-            // Page rechargée pour des images cassées : même préparatif ; le
-            // défilement repart du haut (Chrome peut restaurer celui d'avant).
-            fn () => $this->prepareCapture($page, $cp, true),
+            // Page rechargée pour des images cassées : stabilité et waitFor de
+            // nouveau ; visualCheckpoint() rétablit ensuite le défilement d'avant.
+            fn () => $this->prepareCapture($page, $cp, false, false),
         );
     }
 
     /**
      * Préparatif d'une capture, sur la page du checkpoint : stabilité,
-     * waitFor, défilement sous l'élément (`scrollBelow`) ou en haut si la page
-     * a déjà servi ($samePage). Rejoué après une relance pour images cassées.
+     * waitFor, puis ($scroll) défilement sous l'élément (`scrollBelow`) ou en
+     * haut si la page a déjà servi ($samePage). Rejoué sans défilement après
+     * une relance pour images cassées. L'avertissement de stabilité s'ajoute à
+     * celui du test sans l'écraser.
      */
-    protected function prepareCapture(object $page, array $cp, bool $samePage): void
+    protected function prepareCapture(object $page, array $cp, bool $samePage, bool $scroll = true): void
     {
         if ($page->waitForStable() === false) {
-            Expect::setWarning(self::UNSTABLE_WARNING);
+            \PrestaFlow\Library\Pages\CommonPage::addVisualWarning(self::UNSTABLE_WARNING);
         }
         if ($cp['waitFor']) {
             $page->waitVisible($cp['waitFor']);
+        }
+        if (!$scroll) {
+            return;
         }
         if ($cp['scrollBelow'] && $cp['zone'] === 'viewport') {
             $page->scrollBelow($cp['scrollBelow']); // remet d'abord le scroll en haut
