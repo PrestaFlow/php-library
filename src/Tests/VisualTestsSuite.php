@@ -600,8 +600,22 @@ abstract class VisualTestsSuite extends TestsSuite
             $cp['reloadOnBrokenImages'],
             // Page rechargée pour des images cassées : stabilité et waitFor de
             // nouveau ; visualCheckpoint() rétablit ensuite le défilement d'avant.
-            fn () => $this->prepareCapture($page, $cp, false, false),
+            // Sans préparatif (back-office non demandé) : pas de relance.
+            $this->reloadsOnBrokenImages($cp) ? fn () => $this->prepareCapture($page, $cp, false, false) : null,
         );
+    }
+
+    /**
+     * Relance automatique sur image cassée : en front-office (page ouverte par
+     * son adresse) ; en back-office seulement avec `reloadOnBrokenImages =>
+     * true`. Une page d'admin n'est pas forcément la même d'un chargement à
+     * l'autre : en 9.2, sur un conteneur neuf, le gestionnaire de modules ne
+     * liste pas ses modules dans le même ordre au 2e chargement, et la capture
+     * rechargée s'écartait de la référence prise au 1er.
+     */
+    protected function reloadsOnBrokenImages(array $cp): bool
+    {
+        return $this->area !== 'bo' || $cp['reloadOnBrokenImages'] === true;
     }
 
     /**

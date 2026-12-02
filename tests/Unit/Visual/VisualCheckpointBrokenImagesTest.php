@@ -555,6 +555,35 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
      * préparatif : stabilité et waitFor (le défilement d'avant la relance est
      * rétabli par visualCheckpoint()).
      */
+    /**
+     * Back-office : pas de relance automatique. Les pages d'admin ne sont pas
+     * identiques d'un chargement à l'autre (ordre du gestionnaire de modules
+     * en 9.2 sur un conteneur neuf) : la capture rechargée s'écartait de la
+     * référence. Relance seulement avec `reloadOnBrokenImages => true`.
+     */
+    public function test_back_office_suite_reloads_only_when_asked(): void
+    {
+        $suite = new class (loadGlobals: false, getBrowser: false) extends VisualTestsSuite {
+            protected string $area = 'bo';
+            protected function importVisualPage(): void {}
+            public function capture(object $page, array $cp): void { $this->captureCheckpoint($page, VisualTestsSuite::normalize($cp), 'bo', false); }
+        };
+        $page = new class {
+            public array $args = [];
+            public function waitForStable(): bool { return true; }
+            public function scrollToTop(): void {}
+            public function visualCheckpoint(...$args): void { $this->args = $args; }
+        };
+
+        $suite->capture($page, ['name' => 'modules', 'menu' => '#subtab-AdminModulesSf']);
+        $this->assertNull($page->args[10]);
+        $this->assertNull($page->args[11], 'sans préparatif : visualCheckpoint() ne recharge pas (rechargement non demandé)');
+
+        $suite->capture($page, ['name' => 'modules', 'menu' => '#subtab-AdminModulesSf', 'reloadOnBrokenImages' => true]);
+        $this->assertTrue($page->args[10]);
+        $this->assertInstanceOf(\Closure::class, $page->args[11]);
+    }
+
     public function test_suite_passes_the_option_and_its_own_preparation_after_reload(): void
     {
         $page = new class {
