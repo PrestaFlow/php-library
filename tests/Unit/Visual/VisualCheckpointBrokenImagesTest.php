@@ -435,6 +435,21 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
         $this->assertSame(1, $third->reloads);
     }
 
+    /** Relance ratée (délai, préparatif) : rien ne prouve l'erreur permanente, rien n'est retenu. */
+    public function test_failed_reload_does_not_mark_images_as_permanently_broken(): void
+    {
+        $url = 'https://shop.test/img/logo.png';
+        $page = $this->makePage([[$url]], null, new \RuntimeException('Navigation timed out'));
+        $page->visualCheckpoint('hdr', null, null, false, 'auto', [], null, [], false, null, true);
+
+        $this->assertSame(1, $page->reloads);
+        $this->assertSame([], TestsSuite::$persistentBrokenImages);
+
+        $next = $this->makePage([[$url]]);
+        $next->visualCheckpoint('footer', null, null, false, 'auto', [], null, [], false, null, true);
+        $this->assertSame(1, $next->reloads, 'le checkpoint suivant retente');
+    }
+
     public function test_persistent_broken_images_are_cleared_when_a_suite_runs(): void
     {
         TestsSuite::$persistentBrokenImages = ['https://shop.test/a.png'];

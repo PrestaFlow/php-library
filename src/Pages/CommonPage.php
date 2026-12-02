@@ -1278,11 +1278,14 @@ class CommonPage
             $reload['reloaded'] = true;
             $reload['error'] = $this->reloadAfterBrokenImages($afterReload);
             $shot = $this->captureVisualZone($actualPath, $selector, $fullPage, $masks, $hide, $freezeTransitions, $imagesTimeoutMs, null);
-            // encore cassées après relance : en erreur permanente, plus de relance pour elles dans ce run
-            \PrestaFlow\Library\Tests\TestsSuite::$persistentBrokenImages = array_values(array_unique(array_merge(
-                \PrestaFlow\Library\Tests\TestsSuite::$persistentBrokenImages,
-                $shot['broken']
-            )));
+            // encore cassées après une relance réussie : en erreur permanente, plus de
+            // relance pour elles dans ce run (une relance ratée ne prouve rien)
+            if ($reload['error'] === null) {
+                \PrestaFlow\Library\Tests\TestsSuite::$persistentBrokenImages = array_values(array_unique(array_merge(
+                    \PrestaFlow\Library\Tests\TestsSuite::$persistentBrokenImages,
+                    $shot['broken']
+                )));
+            }
         }
         ['images' => $images, 'origin' => $origin, 'broken' => $broken] = $shot;
         $brokenWarning = self::brokenImagesWarning($broken, $reload);
