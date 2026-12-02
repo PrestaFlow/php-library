@@ -287,9 +287,14 @@ abstract class VisualTestsSuite extends TestsSuite
             'excludeDevices' => [], 'masks' => [],
             'menu' => null, 'auth' => true, 'hide' => [],
             'imagesTimeout' => null,
+            'reloadOnBrokenImages' => null,
         ], $cp);
         // Attente des images avant la capture (ms) : null = CommonPage::visualImagesTimeout().
         $cp['imagesTimeout'] = is_numeric($cp['imagesTimeout']) ? max(0, (int) $cp['imagesTimeout']) : null;
+        // Relance unique de la page sur image cassée : null = CommonPage::visualReloadOnBrokenImages().
+        $cp['reloadOnBrokenImages'] = is_bool($cp['reloadOnBrokenImages'])
+            ? $cp['reloadOnBrokenImages']
+            : (is_scalar($cp['reloadOnBrokenImages']) ? filter_var($cp['reloadOnBrokenImages'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) : null);
         $cp['auth'] = (bool) $cp['auth'];
         $cp['hide'] = array_values(array_filter(array_map('trim', array_filter((array) $cp['hide'], 'is_string')), static fn (string $s) => $s !== ''));
         $cp['threshold'] = $hasThreshold ? max(0.5, min(1.0, (float) $cp['threshold'])) : null;
@@ -580,17 +585,7 @@ abstract class VisualTestsSuite extends TestsSuite
      */
     protected function captureCheckpoint(object $page, array $cp, string $scope, bool $samePage): void
     {
-        if ($page->waitForStable() === false) {
-            Expect::setWarning(self::UNSTABLE_WARNING);
-        }
-        if ($cp['waitFor']) {
-            $page->waitVisible($cp['waitFor']);
-        }
-        if ($cp['scrollBelow'] && $cp['zone'] === 'viewport') {
-            $page->scrollBelow($cp['scrollBelow']); // remet d'abord le scroll en haut
-        } elseif ($samePage) {
-            $page->scrollToTop(); // ne pas hériter du scroll du checkpoint précédent
-        }
+        $this->prepareCapture($page, $cp, $samePage);
         $page->visualCheckpoint(
             $scope.'.'.$cp['name'],
             $cp['zone'] === 'element' ? $cp['selector'] : null,
@@ -602,7 +597,50 @@ abstract class VisualTestsSuite extends TestsSuite
             $cp['hide'],
             $this->freezesTransitions(),
             $cp['imagesTimeout'],
+            $cp['reloadOnBrokenImages'],
+            // Page rechargée pour des images cassées : stabilité et waitFor de
+            // nouveau ; visualCheckpoint() rétablit ensuite le défilement d'avant.
+            // Sans préparatif (back-office non demandé) : pas de relance.
+            $this->reloadsOnBrokenImages($cp) ? fn () => $this->prepareCapture($page, $cp, false, false) : null,
         );
+    }
+
+    /**
+     * Relance automatique sur image cassée : en front-office (page ouverte par
+     * son adresse) ; en back-office seulement avec `reloadOnBrokenImages =>
+     * true`. Une page d'admin n'est pas forcément la même d'un chargement à
+     * l'autre : en 9.2, sur un conteneur neuf, le gestionnaire de modules ne
+     * liste pas ses modules dans le même ordre au 2e chargement, et la capture
+     * rechargée s'écartait de la référence prise au 1er.
+     */
+    protected function reloadsOnBrokenImages(array $cp): bool
+    {
+        return $this->area !== 'bo' || $cp['reloadOnBrokenImages'] === true;
+    }
+
+    /**
+     * Préparatif d'une capture, sur la page du checkpoint : stabilité,
+     * waitFor, puis ($scroll) défilement sous l'élément (`scrollBelow`) ou en
+     * haut si la page a déjà servi ($samePage). Rejoué sans défilement après
+     * une relance pour images cassées. L'avertissement de stabilité s'ajoute à
+     * celui du test sans l'écraser.
+     */
+    protected function prepareCapture(object $page, array $cp, bool $samePage, bool $scroll = true): void
+    {
+        if ($page->waitForStable() === false) {
+            \PrestaFlow\Library\Pages\CommonPage::addVisualWarning(self::UNSTABLE_WARNING);
+        }
+        if ($cp['waitFor']) {
+            $page->waitVisible($cp['waitFor']);
+        }
+        if (!$scroll) {
+            return;
+        }
+        if ($cp['scrollBelow'] && $cp['zone'] === 'viewport') {
+            $page->scrollBelow($cp['scrollBelow']); // remet d'abord le scroll en haut
+        } elseif ($samePage) {
+            $page->scrollToTop(); // ne pas hériter du scroll du checkpoint précédent
+        }
     }
 
     /**

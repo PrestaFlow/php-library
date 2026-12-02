@@ -57,6 +57,20 @@ class CommonPage
     /** Début de l'avertissement posé quand des images manquent à l'échéance. */
     public const IMAGES_WARNING_PREFIX = 'Images non chargées';
 
+    /**
+     * Nombre maximal d'URL d'images cassées relevées par capture
+     * (brokenVisualImages(), clé `broken_images` du résultat).
+     */
+    public const MAX_BROKEN_IMAGES = 20;
+
+    /** Raisons pour lesquelles une page aux images cassées n'est pas rechargée (visualReloadBlocker()). */
+    public const RELOAD_DISABLED = 'rechargement désactivé';
+    public const RELOAD_NOT_REQUESTED = 'rechargement non demandé';
+    public const RELOAD_ALREADY_BROKEN = 'images déjà en erreur après rechargement';
+    public const RELOAD_BLOCKED_FORM = 'page issue d\'un formulaire';
+    public const RELOAD_BLOCKED_URL = 'adresse non rechargeable';
+    public const RELOAD_BLOCKED_UNKNOWN = 'historique de navigation illisible';
+
     /** Lectures du viewport avant de se rabattre sur la taille configurée (getViewportSize()). */
     private const VIEWPORT_READ_ATTEMPTS = 3;
 
@@ -918,6 +932,172 @@ class CommonPage
     }
 
     /**
+     * Relance de la page quand des images de la zone capturée sont cassées :
+     * $override s'il est donné (option `reloadOnBrokenImages` d'un checkpoint),
+     * sinon PRESTAFLOW_VISUAL_RELOAD_BROKEN_IMAGES s'il est lisible comme booléen
+     * (`0`, `false`, `no`, `off` la coupent), sinon activée.
+     */
+    public static function visualReloadOnBrokenImages(?bool $override = null): bool
+    {
+        if ($override !== null) {
+            return $override;
+        }
+        $raw = \PrestaFlow\Library\Utils\Env::get('PRESTAFLOW_VISUAL_RELOAD_BROKEN_IMAGES');
+        $raw = is_scalar($raw) ? trim((string) $raw) : '';
+        if ($raw === '') {
+            return true;
+        }
+
+        return filter_var($raw, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? true;
+    }
+
+    /**
+     * URL des images cassées de la zone capturée (PageScripts::BROKEN_IMAGES),
+     * MAX_BROKEN_IMAGES au plus. Ne lève jamais : un échec du script (page
+     * occupée, navigation en cours) donne une liste vide, et la capture part.
+     *
+     * @param string      $zone     'viewport', 'full' ou 'element'
+     * @param string|null $selector sélecteur de l'élément capturé (zone 'element')
+     *
+     * @return list<string>
+     */
+    public function brokenVisualImages(string $zone = 'viewport', ?string $selector = null): array
+    {
+        try {
+            $raw = $this->getPage()->evaluate(sprintf(
+                '(%s)(%s, %s, %d)',
+                \PrestaFlow\Library\Visual\PageScripts::BROKEN_IMAGES,
+                json_encode($zone, JSON_THROW_ON_ERROR),
+                json_encode($selector, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                self::MAX_BROKEN_IMAGES
+            ))->getReturnValue(5000);
+        } catch (\Throwable $e) {
+            return [];
+        }
+
+        return self::brokenImagesList($raw);
+    }
+
+    /**
+     * Liste normalisée renvoyée par PageScripts::BROKEN_IMAGES (chaîne JSON) :
+     * chaînes non vides, sans doublon, MAX_BROKEN_IMAGES au plus. Une valeur
+     * inexploitable donne une liste vide.
+     *
+     * @return list<string>
+     */
+    public static function brokenImagesList(mixed $raw): array
+    {
+        $data = is_string($raw) ? json_decode($raw, true) : null;
+        if (!is_array($data)) {
+            return [];
+        }
+        $urls = array_filter($data, static fn ($v) => is_string($v) && $v !== '');
+
+        return array_slice(array_values(array_unique($urls)), 0, self::MAX_BROKEN_IMAGES);
+    }
+
+    /**
+     * Avertissement du test pour des images restées cassées sur la capture :
+     * null si aucune. $reload : informations de relance du checkpoint (clé
+     * `broken_images_reload` du résultat).
+     *
+     * @param list<string> $broken
+     */
+    public static function brokenImagesWarning(array $broken, ?array $reload): ?string
+    {
+        if ($broken === []) {
+            return null;
+        }
+        $short = static function (string $url): string {
+            $s = explode('?', explode('#', $url)[0])[0];
+            $s = substr($s, strrpos($s, '/') !== false ? strrpos($s, '/') + 1 : 0) ?: $s;
+
+            return mb_strlen($s) > 60 ? mb_substr($s, 0, 57).'…' : $s;
+        };
+        $sources = implode(', ', array_map($short, array_slice($broken, 0, 3))).(count($broken) > 3 ? '…' : '');
+
+        if (!empty($reload['reloaded'])) {
+            return sprintf('%s : %d en erreur après rechargement (%s), capture prise quand même.', self::IMAGES_WARNING_PREFIX, count($broken), $sources);
+        }
+        $reason = is_string($reload['skipped'] ?? null) ? $reload['skipped'] : self::RELOAD_DISABLED;
+
+        return sprintf('%s : %d en erreur (%s), page non rechargée (%s), capture prise quand même.', self::IMAGES_WARNING_PREFIX, count($broken), $sources, $reason);
+    }
+
+    /**
+     * Raison de ne PAS recharger la page courante pour des images cassées, ou
+     * null si le rechargement est sûr. Règle simple et prudente, lue dans
+     * l'historique de navigation de Chrome (Page.getNavigationHistory) :
+     * - adresse autre que http(s) (data:, about:blank, page d'erreur) : non ;
+     * - entrée courante arrivée par un formulaire (`transitionType`
+     *   `form_submit`, POST comme GET, redirection comprise) : non. Recharger
+     *   un POST le rejouerait (commande, message, inscription envoyés deux fois),
+     *   et le reste en GET pourrait afficher autre chose ;
+     * - historique illisible : non, dans le doute.
+     * Une page atteinte par une adresse ou un lien se recharge : même URL, même
+     * session (cookies). Un état posé en AJAX (panier vidé, connexion) est
+     * gardé côté serveur ; un état purement côté page (onglet ouvert, modale
+     * affichée par un clic) serait perdu, d'où `reloadOnBrokenImages => false`
+     * pour un tel checkpoint.
+     */
+    protected function visualReloadBlocker(): ?string
+    {
+        try {
+            $response = $this->getPage()->getSession()->sendMessageSync(
+                new \HeadlessChromium\Communication\Message('Page.getNavigationHistory'),
+                5000
+            );
+            $entries = $response->getResultData('entries');
+            $index = $response->getResultData('currentIndex');
+        } catch (\Throwable $e) {
+            return self::RELOAD_BLOCKED_UNKNOWN;
+        }
+
+        $entry = is_array($entries) && is_int($index) ? ($entries[$index] ?? null) : null;
+        if (!is_array($entry)) {
+            return self::RELOAD_BLOCKED_UNKNOWN;
+        }
+
+        return self::reloadBlockerFor($entry);
+    }
+
+    /**
+     * Règle de visualReloadBlocker() pour une entrée de l'historique de
+     * navigation ({url, transitionType}).
+     */
+    public static function reloadBlockerFor(array $entry): ?string
+    {
+        $scheme = strtolower((string) parse_url((string) ($entry['url'] ?? ''), PHP_URL_SCHEME));
+        if (!in_array($scheme, ['http', 'https'], true)) {
+            return self::RELOAD_BLOCKED_URL;
+        }
+        if (($entry['transitionType'] ?? null) === 'form_submit') {
+            return self::RELOAD_BLOCKED_FORM;
+        }
+
+        return null;
+    }
+
+    /**
+     * Recharge la page courante (même URL, même session) et attend son
+     * DOMContentLoaded, comme goToUrl() : les en-têtes persistants sont
+     * réappliqués, le délai est celui des navigations ($navigationTimeout,
+     * 30 s par défaut). Cache HTTP gardé : les images déjà reçues reviennent
+     * du cache, une requête échouée n'y est pas et repart.
+     */
+    protected function reloadForVisualImages(): void
+    {
+        \PrestaFlow\Library\Tests\TestsSuite::applyExtraHttpHeaders();
+        $page = $this->getPage();
+        $loaderId = $page->getFrameManager()->getMainFrame()->getLatestLoaderId();
+        $response = $page->getSession()->sendMessageSync(new \HeadlessChromium\Communication\Message('Page.reload'));
+        if (!$response->isSuccessful()) {
+            throw new \RuntimeException('Page.reload refusé : '.(string) $response->getErrorMessage());
+        }
+        $page->waitForReload(DomPage::DOM_CONTENT_LOADED, $this->navigationTimeout ?? 30000, $loaderId);
+    }
+
+    /**
      * Ajoute un avertissement de capture à celui du test (Expect::$latestWarning
      * n'en porte qu'un) sans le dupliquer.
      */
@@ -1034,8 +1214,26 @@ class CommonPage
      * l'échéance, la capture part quand même et le test porte un avertissement
      * (IMAGES_WARNING_PREFIX) ; le rapport est gardé dans le résultat visuel
      * brut (clé `images`), hors du bloc results.json.
+     *
+     * Images cassées : après cette attente, une `<img>` de la zone dont la
+     * requête a échoué (brokenVisualImages()) peut faire recharger la page UNE
+     * fois avant la capture (reloadSkipReason() : jamais une page issue d'un
+     * formulaire, ni pour des images déjà restées cassées après une relance de
+     * ce run), puis tout le préparatif est refait (élément, gel, masques, hide,
+     * attente des images). Après la relance : $afterReload s'il est donné
+     * (VisualTestsSuite y refait stabilité et waitFor), sinon waitForStable() ;
+     * puis le défilement d'avant la relance est rétabli.
+     * Relance automatique seulement avec $afterReload (suites visuelles, page
+     * ouverte par son adresse) : appelé depuis un scénario, où la page peut
+     * porter un état posé par un clic (perdu au rechargement), visualCheckpoint()
+     * ne recharge que si $reloadOnBrokenImages vaut true. false = jamais ;
+     * null = PRESTAFLOW_VISUAL_RELOAD_BROKEN_IMAGES (activée par défaut) dans
+     * une suite visuelle. Des images encore cassées n'empêchent pas la capture ni ne
+     * changent le statut : leurs URL vont dans `broken_images` (résultat brut
+     * et bloc results.json), la relance dans `broken_images_reload` (brut), et
+     * le test porte un avertissement (IMAGES_WARNING_PREFIX).
      */
-    public function visualCheckpoint(string $name, ?string $selector = null, ?float $threshold = null, bool $fullPage = true, string $tag = 'auto', array $masks = [], ?int $maxDiffPixels = null, array $hide = [], bool $freezeTransitions = false, ?int $imagesTimeoutMs = null): void
+    public function visualCheckpoint(string $name, ?string $selector = null, ?float $threshold = null, bool $fullPage = true, string $tag = 'auto', array $masks = [], ?int $maxDiffPixels = null, array $hide = [], bool $freezeTransitions = false, ?int $imagesTimeoutMs = null, ?bool $reloadOnBrokenImages = null, ?\Closure $afterReload = null): void
     {
         $legacyRatio = $threshold !== null && $maxDiffPixels === null;
         $budget = $legacyRatio ? null : max(0, $maxDiffPixels ?? self::DEFAULT_MAX_DIFF_PIXELS);
@@ -1061,8 +1259,121 @@ class CommonPage
         $actualPath = \PrestaFlow\Library\Utils\Screenshots::actualPath($file, create: true);
         $refPath = \PrestaFlow\Library\Utils\Screenshots::referencePath($file, create: true);
 
+        $hide = array_values(array_filter(array_map('trim', $hide)));
+        $reload = null;
+        // Avertissement d'avant la 1re passe : celui d'une passe abandonnée pour relance ne reste pas.
+        $warningBefore = (string) Expect::$latestWarning;
+        // Images cassées avant la 1re capture : true = relance possible, la capture attend.
+        $onBroken = function (array $broken) use (&$reload, $reloadOnBrokenImages, $afterReload): bool {
+            $reload = ['first' => $broken, 'reloaded' => false, 'skipped' => null, 'error' => null];
+            $reload['skipped'] = $this->reloadSkipReason($broken, $reloadOnBrokenImages, $afterReload !== null);
+
+            return $reload['skipped'] === null;
+        };
+
+        $shot = $this->captureVisualZone($actualPath, $selector, $fullPage, $masks, $hide, $freezeTransitions, $imagesTimeoutMs, $onBroken);
+        if (!$shot['captured']) {
+            // Une seule relance par checkpoint : la 2e passe capture quoi qu'il arrive.
+            Expect::setWarning($warningBefore);
+            $reload['reloaded'] = true;
+            $reload['error'] = $this->reloadAfterBrokenImages($afterReload);
+            $shot = $this->captureVisualZone($actualPath, $selector, $fullPage, $masks, $hide, $freezeTransitions, $imagesTimeoutMs, null);
+            // encore cassées après une relance réussie : en erreur permanente, plus de
+            // relance pour elles dans ce run (une relance ratée ne prouve rien)
+            if ($reload['error'] === null) {
+                \PrestaFlow\Library\Tests\TestsSuite::$persistentBrokenImages = array_values(array_unique(array_merge(
+                    \PrestaFlow\Library\Tests\TestsSuite::$persistentBrokenImages,
+                    $shot['broken']
+                )));
+            }
+        }
+        ['images' => $images, 'origin' => $origin, 'broken' => $broken] = $shot;
+        $brokenWarning = self::brokenImagesWarning($broken, $reload);
+        if ($brokenWarning !== null) {
+            self::addVisualWarning($brokenWarning);
+        }
+
+        $hadReference = is_file($refPath);
+        $updateMode = self::visualUpdateMode();
+        if (!$hadReference || $updateMode) {
+            // auto-baseline (pas de référence) ou PRESTAFLOW_VISUAL_UPDATE :
+            // la capture devient la référence, sans comparaison.
+            copy($actualPath, $refPath);
+            if ($updateMode) {
+                // une ancienne diff ne correspond plus à la nouvelle référence
+                $staleDiff = \PrestaFlow\Library\Utils\Screenshots::diffPath($file);
+                if (is_file($staleDiff)) {
+                    @unlink($staleDiff);
+                }
+            }
+            $size = @getimagesize($actualPath);
+            $total = $size ? $size[0] * $size[1] : null;
+            \PrestaFlow\Library\Tests\TestsSuite::recordVisualResult([
+                'name' => $name, 'tag' => $resolvedTag, 'status' => 'baseline', 'score' => null,
+                'threshold' => self::effectiveThreshold($threshold, $budget, $total),
+                'changed_pixels' => null, 'total_pixels' => $total, 'max_diff_pixels' => $budget,
+                'reference' => $refPath, 'actual' => $actualPath, 'diff' => null,
+                'origin' => $origin,
+                'updated' => $hadReference,
+                'images' => $images,
+                'broken_images' => $broken,
+                'broken_images_reload' => $reload,
+            ]);
+            \PrestaFlow\Library\Expects\Expect::that(true)->isTheSameAs(true);
+            return;
+        }
+
+        // Un seul passage pixel à pixel : score, compte de pixels et image de diff cohérents.
+        $diffPath = \PrestaFlow\Library\Utils\Screenshots::diffPath($file, create: true);
+        $result = (new \PrestaFlow\Library\Visual\VisualComparator())->compareAndDiff($refPath, $actualPath, $diffPath);
+
+        $passed = $legacyRatio ? $result->score >= $threshold : $result->changedPixels <= $budget;
+        $status = $passed ? 'pass' : 'fail';
+        \PrestaFlow\Library\Tests\TestsSuite::recordVisualResult([
+            'name' => $name, 'tag' => $resolvedTag, 'status' => $status, 'score' => $result->score,
+            'threshold' => self::effectiveThreshold($threshold, $budget, $result->totalPixels),
+            'changed_pixels' => $result->changedPixels, 'total_pixels' => $result->totalPixels, 'max_diff_pixels' => $budget,
+            'reference' => $refPath, 'actual' => $actualPath, 'diff' => $diffPath,
+            'origin' => $origin,
+            'images' => $images,
+            'broken_images' => $broken,
+            'broken_images_reload' => $reload,
+        ]);
+
+        if ($status === 'fail') {
+            \PrestaFlow\Library\Expects\Expect::setVisualAttachments([
+                \PrestaFlow\Library\Utils\Screenshots::relativeVisualPath('actual', $file),
+                \PrestaFlow\Library\Utils\Screenshots::relativeVisualPath('diff', $file),
+            ]);
+        }
+
+        \PrestaFlow\Library\Expects\Expect::that($passed)->isTheSameAs(true);
+    }
+
+    /**
+     * Préparatif et capture d'une passe de visualCheckpoint() : gel des
+     * transitions, des animations, masques, hide, élément, attente des images,
+     * relevé des images cassées, puis capture dans $actualPath. Styles posés
+     * retirés à la fin, y compris en cas d'échec.
+     *
+     * $onBroken reçoit les images cassées (liste non vide) avant la capture ;
+     * s'il renvoie true, la passe s'arrête là, sans capture (`captured` false)
+     * pour une relance de la page. null : la capture part toujours.
+     *
+     * @return array{captured: bool, images: ?array, origin: array{0: int, 1: int}, broken: list<string>}
+     */
+    private function captureVisualZone(string $actualPath, ?string $selector, bool $fullPage, array $masks, array $hide, bool $freezeTransitions, ?int $imagesTimeoutMs, ?\Closure $onBroken): array
+    {
         $page = $this->getPage();
         $images = null;
+        $origin = [0, 0];
+        $broken = [];
+        // Relevé des images cassées après l'attente ; true = pas de capture, relance demandée.
+        $stop = function (string $zone) use ($selector, $onBroken, &$broken): bool {
+            $broken = $this->brokenVisualImages($zone, $selector);
+
+            return $broken !== [] && $onBroken !== null && $onBroken($broken) === true;
+        };
 
         if ($freezeTransitions) {
             // Avant le gel des animations : la capture pleine page déclenche elle-même
@@ -1071,7 +1382,6 @@ class CommonPage
         }
         $this->settleAnimations();
         $this->applyVisualMasks($masks);
-        $hide = array_values(array_filter(array_map('trim', $hide)));
         try {
             // Une règle par sélecteur, comme les masques ; `display: none` libère la place.
             $this->injectVisualStyle('pf-visual-hide', implode("\n", array_map(fn ($h) => ":is({$h}) { display: none !important; }", $hide)));
@@ -1084,6 +1394,9 @@ class CommonPage
                 $this->waitForVisualElement($selector);
                 // Avant la boîte : une image qui finit de charger change la mise en page.
                 $images = $this->prepareVisualImages('element', $selector, $imagesTimeoutMs);
+                if ($stop('element')) {
+                    return ['captured' => false, 'images' => $images, 'origin' => $origin, 'broken' => $broken];
+                }
                 $node = $page->dom()->querySelector($selector);
                 if ($node === null) {
                     throw new \RuntimeException("visualCheckpoint : sélecteur introuvable « {$selector} »");
@@ -1110,6 +1423,9 @@ class CommonPage
                 ])->saveToFile($actualPath, self::SCREENSHOT_TIMEOUT_MS);
             } elseif ($fullPage) {
                 $images = $this->prepareVisualImages('full', null, $imagesTimeoutMs);
+                if ($stop('full')) {
+                    return ['captured' => false, 'images' => $images, 'origin' => $origin, 'broken' => $broken];
+                }
                 $origin = [0, 0];
                 $page->screenshot([
                     'captureBeyondViewport' => true,
@@ -1119,6 +1435,9 @@ class CommonPage
             } else {
                 // Viewport seul : hauteur fixe (fenêtre), indépendante du total de la page.
                 $images = $this->prepareVisualImages('viewport', null, $imagesTimeoutMs);
+                if ($stop('viewport')) {
+                    return ['captured' => false, 'images' => $images, 'origin' => $origin, 'broken' => $broken];
+                }
                 [$sx, $sy] = $this->getScrollOffset();
                 $origin = [(int) round($sx), (int) round($sy)];
                 $page->screenshot(['format' => 'png'])->saveToFile($actualPath, self::SCREENSHOT_TIMEOUT_MS);
@@ -1134,57 +1453,70 @@ class CommonPage
             }
         }
 
-        $hadReference = is_file($refPath);
-        $updateMode = self::visualUpdateMode();
-        if (!$hadReference || $updateMode) {
-            // auto-baseline (pas de référence) ou PRESTAFLOW_VISUAL_UPDATE :
-            // la capture devient la référence, sans comparaison.
-            copy($actualPath, $refPath);
-            if ($updateMode) {
-                // une ancienne diff ne correspond plus à la nouvelle référence
-                $staleDiff = \PrestaFlow\Library\Utils\Screenshots::diffPath($file);
-                if (is_file($staleDiff)) {
-                    @unlink($staleDiff);
-                }
+        return ['captured' => true, 'images' => $images, 'origin' => $origin, 'broken' => $broken];
+    }
+
+    /**
+     * Raison de ne pas recharger pour ces images cassées, ou null : relance
+     * coupée (option false, ou variable d'environnement dans une suite),
+     * non demandée (scénario sans $afterReload ni option true), images toutes
+     * déjà restées cassées après une relance de ce run, puis la garde de la
+     * page (visualReloadBlocker()).
+     *
+     * @param list<string> $broken
+     */
+    private function reloadSkipReason(array $broken, ?bool $option, bool $suitePreparation): ?string
+    {
+        if ($option === false || ($option === null && $suitePreparation && !self::visualReloadOnBrokenImages())) {
+            return self::RELOAD_DISABLED;
+        }
+        if ($option === null && !$suitePreparation) {
+            return self::RELOAD_NOT_REQUESTED;
+        }
+        if (array_diff($broken, \PrestaFlow\Library\Tests\TestsSuite::$persistentBrokenImages) === []) {
+            return self::RELOAD_ALREADY_BROKEN;
+        }
+
+        return $this->visualReloadBlocker();
+    }
+
+    /**
+     * Relance de la page pour des images cassées (reloadForVisualImages()),
+     * puis préparatif d'avant capture ($afterReload s'il est donné, sinon
+     * waitForStable()) et retour au défilement d'avant la relance. Ne lève
+     * pas : l'échec de la relance (délai de navigation) ou du préparatif est
+     * renvoyé, et la capture part quand même.
+     *
+     * @return string|null message d'échec, null si tout a abouti
+     */
+    private function reloadAfterBrokenImages(?\Closure $afterReload): ?string
+    {
+        [$scrollX, $scrollY] = $this->getScrollOffset();
+        $error = null;
+        try {
+            $this->reloadForVisualImages();
+        } catch (\Throwable $e) {
+            $error = $e->getMessage() !== '' ? $e->getMessage() : get_class($e);
+        }
+
+        try {
+            if ($afterReload !== null) {
+                $afterReload();
+            } else {
+                $this->waitForStable();
             }
-            $size = @getimagesize($actualPath);
-            $total = $size ? $size[0] * $size[1] : null;
-            \PrestaFlow\Library\Tests\TestsSuite::recordVisualResult([
-                'name' => $name, 'tag' => $resolvedTag, 'status' => 'baseline', 'score' => null,
-                'threshold' => self::effectiveThreshold($threshold, $budget, $total),
-                'changed_pixels' => null, 'total_pixels' => $total, 'max_diff_pixels' => $budget,
-                'reference' => $refPath, 'actual' => $actualPath, 'diff' => null,
-                'origin' => $origin,
-                'updated' => $hadReference,
-                'images' => $images,
-            ]);
-            \PrestaFlow\Library\Expects\Expect::that(true)->isTheSameAs(true);
-            return;
+        } catch (\Throwable $e) {
+            // préparatif raté (waitFor absent…) : noté, la capture part quand même
+            $message = $e->getMessage() !== '' ? $e->getMessage() : get_class($e);
+            $error = $error === null ? $message : $error.' ; '.$message;
+        }
+        try {
+            $this->getPage()->evaluate(sprintf('window.scrollTo(%d, %d)', (int) round($scrollX), (int) round($scrollY)))->getReturnValue();
+        } catch (\Throwable $e) {
+            // best-effort : l'écart de capture tranchera si le défilement a échoué
         }
 
-        // Un seul passage pixel à pixel : score, compte de pixels et image de diff cohérents.
-        $diffPath = \PrestaFlow\Library\Utils\Screenshots::diffPath($file, create: true);
-        $result = (new \PrestaFlow\Library\Visual\VisualComparator())->compareAndDiff($refPath, $actualPath, $diffPath);
-
-        $passed = $legacyRatio ? $result->score >= $threshold : $result->changedPixels <= $budget;
-        $status = $passed ? 'pass' : 'fail';
-        \PrestaFlow\Library\Tests\TestsSuite::recordVisualResult([
-            'name' => $name, 'tag' => $resolvedTag, 'status' => $status, 'score' => $result->score,
-            'threshold' => self::effectiveThreshold($threshold, $budget, $result->totalPixels),
-            'changed_pixels' => $result->changedPixels, 'total_pixels' => $result->totalPixels, 'max_diff_pixels' => $budget,
-            'reference' => $refPath, 'actual' => $actualPath, 'diff' => $diffPath,
-            'origin' => $origin,
-            'images' => $images,
-        ]);
-
-        if ($status === 'fail') {
-            \PrestaFlow\Library\Expects\Expect::setVisualAttachments([
-                \PrestaFlow\Library\Utils\Screenshots::relativeVisualPath('actual', $file),
-                \PrestaFlow\Library\Utils\Screenshots::relativeVisualPath('diff', $file),
-            ]);
-        }
-
-        \PrestaFlow\Library\Expects\Expect::that($passed)->isTheSameAs(true);
+        return $error;
     }
 
     /**

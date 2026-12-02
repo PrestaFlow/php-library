@@ -207,6 +207,83 @@ final class PageScripts
 JS;
 
     /**
+     * Images cassées de la zone capturée, après l'attente des images
+     * (CommonPage::brokenVisualImages()). Fonction asynchrone à appeler avec
+     * (ZONE 'viewport' | 'full' | 'element', SÉLECTEUR ou null, MAX) ; la
+     * promesse se résout toujours en une chaîne JSON : liste d'au plus MAX URL
+     * (sans doublon, `data:` abrégé, 500 caractères au plus).
+     *
+     * Cassée = `<img>` rendue (boîte de rendu d'au moins 4 px² — un pixel
+     * espion 1×1 ne compte pas —, ni en visibility: hidden — une image sous un
+     * masque du checkpoint n'en est pas —, ni en opacity: 0), dans la zone
+     * (même calcul que WAIT_FOR_IMAGES), avec une source (`currentSrc` ou
+     * attribut `src` non vide), `complete` et `naturalWidth` à 0 : la requête a
+     * échoué. Une image `loading="lazy"` hors du viewport est ignorée hors
+     * pleine page : jamais entrée dans la zone, elle n'a pas été demandée
+     * (WAIT_FOR_IMAGES passe en `eager` celles de la zone d'un élément). Un SVG
+     * sans dimensions intrinsèques a lui aussi naturalWidth 0 mais se décode :
+     * `img.decode()` tranche (rejet = cassée ; sans réponse sous 1 s : écartée).
+     */
+    public const BROKEN_IMAGES = <<<'JS'
+(async function (ZONE, SELECTOR, MAX) {
+  var out = [];
+  try {
+    var doc = document.documentElement;
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var sx = window.scrollX, sy = window.scrollY;
+    var view = { x: sx, y: sy, w: vw, h: vh };
+    var region = view;
+    if (ZONE === 'full') {
+      region = { x: 0, y: 0, w: Math.max(doc.scrollWidth, vw), h: Math.max(doc.scrollHeight, vh) };
+    } else if (ZONE === 'element' && SELECTOR) {
+      var target = null;
+      try { target = document.querySelector(SELECTOR); } catch (e) { target = null; }
+      if (target) {
+        var tr = target.getBoundingClientRect();
+        region = { x: tr.left + sx, y: tr.top + sy, w: tr.width, h: tr.height };
+      }
+    }
+    var hits = function (r, z) {
+      var x = r.left + sx, y = r.top + sy;
+      return x < z.x + z.w && x + Math.max(1, r.width) > z.x && y < z.y + z.h && y + Math.max(1, r.height) > z.y;
+    };
+    var candidates = [];
+    Array.prototype.forEach.call(document.images, function (img) {
+      if (img.getClientRects().length === 0) { return; }
+      var cs = getComputedStyle(img);
+      if (cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) { return; }
+      if (!img.currentSrc && !img.getAttribute('src')) { return; }
+      if (!img.complete || img.naturalWidth > 0) { return; }
+      var r = img.getBoundingClientRect();
+      // pixel espion 1×1, image réduite à rien : sans effet sur la capture
+      if (r.width * r.height < 4) { return; }
+      if (!hits(r, region)) { return; }
+      if (ZONE !== 'full' && img.loading === 'lazy' && !hits(r, view)) { return; }
+      candidates.push({ img: img, url: img.currentSrc || img.src });
+    });
+    var checked = await Promise.all(candidates.map(function (c) {
+      if (!c.img.decode) { return Promise.resolve(c); }
+      return Promise.race([
+        c.img.decode().then(function () { return null; }, function () { return c; }),
+        new Promise(function (r) { setTimeout(function () { r(null); }, 1000); })
+      ]);
+    }));
+    var seen = {};
+    checked.forEach(function (c) {
+      if (!c || out.length >= MAX) { return; }
+      var url = String(c.url);
+      if (url.indexOf('data:') === 0) { url = 'data:…'; }
+      if (url.length > 500) { url = url.substring(0, 499) + '…'; }
+      if (seen[url]) { return; }
+      seen[url] = true;
+      out.push(url);
+    });
+  } catch (e) {}
+  return JSON.stringify(out);
+})
+JS;
+
+    /**
      * Fige les animations comme Playwright (`animations: 'disabled'`) : finie →
      * état final, infinie → annulée (état de départ). IIFE sans valeur de retour.
      */
