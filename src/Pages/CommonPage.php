@@ -58,6 +58,12 @@ class CommonPage
     public const IMAGES_WARNING_PREFIX = 'Images non chargées';
 
     /**
+     * Avertissement d'une 1re capture aux images non servies (statut `incomplete`) :
+     * elle n'est pas enregistrée comme référence.
+     */
+    public const INCOMPLETE_WARNING = 'Référence non enregistrée : capture incomplète, à recapturer.';
+
+    /**
      * Nombre maximal d'URL d'images cassées relevées par capture
      * (brokenVisualImages(), clé `broken_images` du résultat).
      */
@@ -1228,10 +1234,13 @@ class CommonPage
      * porter un état posé par un clic (perdu au rechargement), visualCheckpoint()
      * ne recharge que si $reloadOnBrokenImages vaut true. false = jamais ;
      * null = PRESTAFLOW_VISUAL_RELOAD_BROKEN_IMAGES (activée par défaut) dans
-     * une suite visuelle. Des images encore cassées n'empêchent pas la capture ni ne
-     * changent le statut : leurs URL vont dans `broken_images` (résultat brut
-     * et bloc results.json), la relance dans `broken_images_reload` (brut), et
-     * le test porte un avertissement (IMAGES_WARNING_PREFIX).
+     * une suite visuelle. Des images encore cassées n'empêchent pas la capture ;
+     * leurs URL vont dans `broken_images` (résultat brut et bloc results.json), la
+     * relance dans `broken_images_reload` (brut), et le test porte un
+     * avertissement (IMAGES_WARNING_PREFIX). Elles ne changent pas le statut d'une
+     * comparaison ; mais une 1re capture (pas de référence, hors
+     * PRESTAFLOW_VISUAL_UPDATE) n'est alors PAS enregistrée comme référence : statut
+     * `incomplete`, capture gardée, test conforme avec INCOMPLETE_WARNING.
      */
     public function visualCheckpoint(string $name, ?string $selector = null, ?float $threshold = null, bool $fullPage = true, string $tag = 'auto', array $masks = [], ?int $maxDiffPixels = null, array $hide = [], bool $freezeTransitions = false, ?int $imagesTimeoutMs = null, ?bool $reloadOnBrokenImages = null, ?\Closure $afterReload = null): void
     {
@@ -1295,6 +1304,26 @@ class CommonPage
 
         $hadReference = is_file($refPath);
         $updateMode = self::visualUpdateMode();
+        if (!$hadReference && !$updateMode && $broken !== []) {
+            // 1re capture avec des images non servies : elle ne devient pas la référence (les
+            // runs suivants seraient comparés à une page incomplète). Capture gardée, statut
+            // `incomplete` ; le prochain run retente la référence, ou on l'accepte à la main.
+            $size = @getimagesize($actualPath);
+            $total = $size ? $size[0] * $size[1] : null;
+            self::addVisualWarning(self::INCOMPLETE_WARNING);
+            \PrestaFlow\Library\Tests\TestsSuite::recordVisualResult([
+                'name' => $name, 'tag' => $resolvedTag, 'status' => 'incomplete', 'score' => null,
+                'threshold' => self::effectiveThreshold($threshold, $budget, $total),
+                'changed_pixels' => null, 'total_pixels' => $total, 'max_diff_pixels' => $budget,
+                'reference' => null, 'actual' => $actualPath, 'diff' => null,
+                'origin' => $origin,
+                'images' => $images,
+                'broken_images' => $broken,
+                'broken_images_reload' => $reload,
+            ]);
+            \PrestaFlow\Library\Expects\Expect::that(true)->isTheSameAs(true);
+            return;
+        }
         if (!$hadReference || $updateMode) {
             // auto-baseline (pas de référence) ou PRESTAFLOW_VISUAL_UPDATE :
             // la capture devient la référence, sans comparaison.

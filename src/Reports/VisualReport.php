@@ -13,7 +13,7 @@ final class VisualReport
     {
         $generatedAt ??= new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
 
-        $counts = ['pass' => 0, 'fail' => 0, 'baseline' => 0];
+        $counts = ['pass' => 0, 'fail' => 0, 'baseline' => 0, 'incomplete' => 0];
         foreach ($results as $r) { $counts[$r['status']] = ($counts[$r['status']] ?? 0) + 1; }
 
         $rows = '';
@@ -29,7 +29,7 @@ final class VisualReport
             . '.hd{display:flex;flex-wrap:wrap;gap:.5rem;justify-content:space-between;align-items:center;margin-bottom:.75rem}'
             . '.badge{font-size:12px;padding:3px 10px;border-radius:6px}'
             . '.pass{background:#e1f5ee;color:#0f6e56}.fail{background:#fceceb;color:#a32d2d}'
-            . '.baseline{background:#e6f1fb;color:#0c447c}'
+            . '.baseline{background:#e6f1fb;color:#0c447c}.incomplete{background:#fdf3e1;color:#8a5300}'
             . '.imgs{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:.75rem}'
             . '.imgs figure{margin:0;min-width:0}.imgs img{width:100%;height:auto;border:1px solid #e2e2e2;border-radius:6px;display:block}'
             . '.cap{font-size:12px;color:#666;margin-bottom:4px}'
@@ -44,7 +44,9 @@ final class VisualReport
             . '<div class="sum">'
             . '<div>Conformes : <strong>' . $counts['pass'] . '</strong></div>'
             . '<div>Écarts : <strong>' . $counts['fail'] . '</strong></div>'
-            . '<div>Baselines : <strong>' . $counts['baseline'] . '</strong></div></div>';
+            . '<div>Baselines : <strong>' . $counts['baseline'] . '</strong></div>'
+            . ($counts['incomplete'] > 0 ? '<div>À recapturer : <strong>' . $counts['incomplete'] . '</strong></div>' : '')
+            . '</div>';
 
         return $head . $summary . $rows . '</body></html>';
     }
@@ -67,7 +69,12 @@ final class VisualReport
     {
         $status = $r['status'];
         $scoreTxt = $r['score'] === null ? '—' : number_format($r['score'] * 100, 1) . ' %';
-        $label = $status === 'baseline' ? 'baseline créée' : ($status === 'pass' ? 'conforme' : 'écart');
+        $label = match ($status) {
+            'baseline' => 'baseline créée',
+            'incomplete' => 'à recapturer (images non servies)',
+            'pass' => 'conforme',
+            default => 'écart',
+        };
 
         $imgs = '';
         foreach (['reference' => 'Référence', 'actual' => 'Actuelle', 'diff' => 'Diff'] as $key => $cap) {
