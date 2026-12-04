@@ -246,6 +246,40 @@ final class ResultsJsonVisualBlockTest extends TestCase
         $this->assertFalse($visual[2]['updated']);
     }
 
+    /** 1re capture incomplète : `baseline` pour l'API (statut connu) + drapeau `incomplete`, sans fichier. */
+    public function testIncompleteCaptureIsSentAsFlaggedBaseline(): void
+    {
+        $suite = new class (loadGlobals: false, getBrowser: false) extends TestsSuite {
+        };
+
+        $suite->title = 'Visual incomplete run';
+
+        $suite->it('capture visuelle : home', function () {
+            TestsSuite::recordVisualResult([
+                'name' => 'scene.home', 'tag' => 'auto-v9-1280x720-fr', 'status' => 'incomplete',
+                'score' => null, 'threshold' => 0.99, 'reference' => null,
+                'actual' => '/tmp/prestaflow/screens/actual/a.png', 'diff' => null,
+                'broken_images' => ['https://shop.test/a.png'],
+            ]);
+            TestsSuite::recordVisualResult([
+                'name' => 'scene.footer', 'tag' => 'auto-v9-1280x720-fr', 'status' => 'baseline',
+                'score' => null, 'threshold' => 0.99, 'reference' => '/tmp/visual-baseline/b.png',
+                'actual' => '/tmp/prestaflow/screens/actual/b.png', 'diff' => null,
+            ]);
+        });
+
+        $suite->run();
+
+        $visual = $suite->results(false)['tests'][0]['visual'];
+
+        $this->assertSame('baseline', $visual[0]['status']);
+        $this->assertTrue($visual[0]['incomplete']);
+        $this->assertNull($visual[0]['actual_relpath']);
+        $this->assertSame(['https://shop.test/a.png'], $visual[0]['broken_images']);
+        $this->assertSame('baseline', $visual[1]['status']);
+        $this->assertFalse($visual[1]['incomplete']);
+    }
+
     /** Images restées cassées sur la capture : listées, sans toucher au statut. */
     public function testVisualBlockCarriesBrokenImages(): void
     {

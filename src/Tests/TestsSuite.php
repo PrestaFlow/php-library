@@ -133,6 +133,11 @@ class TestsSuite implements OutputStates
      * `fail` (seul cas où l'action CI a besoin d'uploader ces fichiers) ;
      * `null` pour `baseline`/`pass`.
      *
+     * `incomplete` = true pour une 1re capture aux images non servies, qui n'a PAS été
+     * enregistrée comme référence (statut brut `incomplete`, cf. CommonPage::visualCheckpoint()) :
+     * elle sort avec le statut `baseline`, que l'API connaît (un statut inconnu y fait
+     * rejeter tout le run) ; sans fichier de référence, l'API n'en propose aucune.
+     *
      * `threshold` reste toujours numérique (exigé par l'API) : en mode budget
      * de pixels, c'est le ratio équivalent 1 - max_diff_pixels / total_pixels.
      * `max_diff_pixels` est null en mode ratio historique (seuil explicite seul).
@@ -148,7 +153,7 @@ class TestsSuite implements OutputStates
      * rechargée une fois pour des images cassées avant cette capture (que la
      * relance les ait réparées ou non).
      *
-     * @return array<int, array{name: string, tag: ?string, status: string, score: ?float, threshold: float, changed_pixels: ?int, total_pixels: ?int, max_diff_pixels: ?int, origin: ?array{0: int, 1: int}, updated: bool, broken_images: list<string>, broken_images_reloaded: bool, actual_relpath: ?string, diff_relpath: ?string}>
+     * @return array<int, array{name: string, tag: ?string, status: string, score: ?float, threshold: float, changed_pixels: ?int, total_pixels: ?int, max_diff_pixels: ?int, origin: ?array{0: int, 1: int}, updated: bool, incomplete: bool, broken_images: list<string>, broken_images_reloaded: bool, actual_relpath: ?string, diff_relpath: ?string}>
      */
     private static function buildVisualBlock(int $startIndex): array
     {
@@ -157,10 +162,15 @@ class TestsSuite implements OutputStates
         return array_map(static function (array $raw): array {
             $needsFiles = $raw['status'] === 'fail';
 
+            // `incomplete` sort en `baseline` + `incomplete: true` : l'API refuse un statut
+            // inconnu (run CI rejeté en entier) ; l'appli lit le drapeau.
+            $incomplete = $raw['status'] === 'incomplete';
+
             return [
                 'name' => $raw['name'],
                 'tag' => $raw['tag'] ?? null,
-                'status' => $raw['status'],
+                'status' => $incomplete ? 'baseline' : $raw['status'],
+                'incomplete' => $incomplete,
                 'score' => $raw['score'],
                 'threshold' => $raw['threshold'],
                 'changed_pixels' => $raw['changed_pixels'] ?? null,

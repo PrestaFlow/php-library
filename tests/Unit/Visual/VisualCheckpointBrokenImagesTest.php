@@ -290,18 +290,58 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
         $this->assertSame(1, $page->reloads, 'une seule relance par checkpoint');
         $this->assertCount(1, self::shots($page));
         $result = TestsSuite::$visualResults[0];
-        $this->assertSame('baseline', $result['status'], 'statut inchangé');
+        $this->assertSame('incomplete', $result['status'], '1re capture incomplète : pas de référence');
         $this->assertSame($urls, $result['broken_images']);
         $this->assertTrue($result['broken_images_reload']['reloaded']);
         $this->assertSame(
-            'Images non chargées : 2 en erreur après rechargement (logo.png, truck.svg), capture prise quand même.',
+            'Images non chargées : 2 en erreur après rechargement (logo.png, truck.svg), capture prise quand même. '.CommonPage::INCOMPLETE_WARNING,
             Expect::$latestWarning
         );
     }
 
-    public function test_status_of_a_compared_capture_is_left_untouched(): void
+    public function test_first_capture_with_broken_images_is_kept_but_not_saved_as_reference(): void
     {
         $page = $this->makePage([['https://shop.test/a.png']]);
+        $page->visualCheckpoint('hdr', null, null, false, 'auto', [], null, [], false, null, false);
+
+        $result = TestsSuite::$visualResults[0];
+        $this->assertSame('incomplete', $result['status']);
+        $this->assertNull($result['reference']);
+        $this->assertNull($result['diff']);
+        $this->assertFileExists($result['actual'], 'capture gardée');
+        $refs = glob(dirname(\PrestaFlow\Library\Utils\Screenshots::referencePath('x.png')).'/*.png') ?: [];
+        $this->assertSame([], $refs, 'aucune référence écrite');
+        $this->assertSame([], Expect::$expectMessage['fail'] ?? [], 'test conforme');
+
+        // run suivant, images servies : la capture devient enfin la référence
+        TestsSuite::$visualResults = [];
+        Expect::setWarning('');
+        $page = $this->makePage([[]]);
+        $page->visualCheckpoint('hdr', null, null, false, 'auto', [], null, [], false, null, false);
+        $this->assertSame('baseline', TestsSuite::$visualResults[0]['status']);
+        $this->assertFileExists(TestsSuite::$visualResults[0]['reference']);
+    }
+
+    public function test_update_mode_still_saves_a_capture_with_broken_images(): void
+    {
+        $_ENV['PRESTAFLOW_VISUAL_UPDATE'] = '1';
+        putenv('PRESTAFLOW_VISUAL_UPDATE=1');
+        try {
+            $page = $this->makePage([['https://shop.test/a.png']]);
+            $page->visualCheckpoint('hdr', null, null, false, 'auto', [], null, [], false, null, false);
+        } finally {
+            unset($_ENV['PRESTAFLOW_VISUAL_UPDATE'], $_SERVER['PRESTAFLOW_VISUAL_UPDATE']);
+            putenv('PRESTAFLOW_VISUAL_UPDATE');
+        }
+
+        $result = TestsSuite::$visualResults[0];
+        $this->assertSame('baseline', $result['status'], 'mise à jour demandée : enregistrée');
+        $this->assertFileExists($result['reference']);
+    }
+
+    public function test_status_of_a_compared_capture_is_left_untouched(): void
+    {
+        $page = $this->makePage([[]]);
         $page->visualCheckpoint('hdr', null, null, false);
         TestsSuite::$visualResults = [];
 
@@ -321,7 +361,7 @@ final class VisualCheckpointBrokenImagesTest extends TestCase
         $this->assertSame(0, $page->blockerCalls);
         $this->assertSame(['https://shop.test/a.png'], TestsSuite::$visualResults[0]['broken_images']);
         $this->assertSame(['first' => ['https://shop.test/a.png'], 'reloaded' => false, 'skipped' => 'rechargement désactivé', 'error' => null], TestsSuite::$visualResults[0]['broken_images_reload']);
-        $this->assertSame('Images non chargées : 1 en erreur (a.png), page non rechargée (rechargement désactivé), capture prise quand même.', Expect::$latestWarning);
+        $this->assertSame('Images non chargées : 1 en erreur (a.png), page non rechargée (rechargement désactivé), capture prise quand même. '.CommonPage::INCOMPLETE_WARNING, Expect::$latestWarning);
     }
 
     public function test_reload_switch_reads_the_environment_and_the_checkpoint_wins(): void
