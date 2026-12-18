@@ -411,6 +411,45 @@ class TestsSuite implements OutputStates
         return $this;
     }
 
+    /**
+     * Préparation de la suite : les tests du scénario s'exécutent une fois, avant tous les
+     * autres (quel que soit l'ordre de déclaration et les datasets). S'il échoue, les tests de
+     * la suite sont sautés — même avec skipWhenFailed(false) — mais le teardown s'exécute.
+     * Ex. : couper le reCAPTCHA de connexion d'une préprod avant des tests connectés.
+     */
+    public function setup($class, array $params = []): static
+    {
+        return $this->phaseScenario('setup', $class, $params);
+    }
+
+    /**
+     * Remise en état : les tests du scénario s'exécutent une fois, après tous les autres, et
+     * toujours — après un échec, un skip de la suite ou un setup en échec.
+     */
+    public function teardown($class, array $params = []): static
+    {
+        return $this->phaseScenario('teardown', $class, $params);
+    }
+
+    /** @var array{setup: array<int, array>, teardown: array<int, array>} */
+    protected array $phaseTests = ['setup' => [], 'teardown' => []];
+
+    /** Un test de préparation a échoué : les tests de la suite sont sautés. */
+    protected bool $setupFailed = false;
+
+    private function phaseScenario(string $phase, $class, array $params): static
+    {
+        $before = count($this->tests ?? []);
+        $this->scenario($class, $params);
+        $added = array_splice($this->tests, $before);
+        foreach ($added as $test) {
+            $test['phase'] = $phase;
+            $this->phaseTests[$phase][] = $test;
+        }
+
+        return $this;
+    }
+
     public function it(string $description, Closure $steps)
     {
         $reflection = new \ReflectionFunction($steps);
@@ -1676,7 +1715,15 @@ class TestsSuite implements OutputStates
                     $tests[] = $test;
                 }
             }
-            $this->tests = self::onlyTest($tests);
+            unset($test);
+            // Setup et teardown : une fois chacun, autour des tests (filtrés par onlyTest, pas eux).
+            $phase = static fn (array $t): array => [...$t, 'datasets' => [], 'dataset' => 1];
+            $this->tests = [
+                ...array_map($phase, $this->phaseTests['setup']),
+                ...self::onlyTest($tests),
+                ...array_map($phase, $this->phaseTests['teardown']),
+            ];
+            $this->setupFailed = false;
             $this->skipRemainingReason = null;
             $recorder = ScreenRecorder::current();
             $previousDataset = null;
@@ -1697,7 +1744,12 @@ class TestsSuite implements OutputStates
 
                     $this->getInstructions($test);
 
-                    if ($this->skipRemainingReason !== null) {
+                    $testPhase = $test['phase'] ?? null;
+                    if ($testPhase === null && $this->setupFailed) {
+                        // Préparation en échec : la boutique n'est pas dans l'état attendu.
+                        $test['state'] = 'skipped';
+                        $this->stats['skippeds']++;
+                    } else if ($testPhase !== 'teardown' && $this->skipRemainingReason !== null) {
                         $test['state'] = 'skip';
                         $this->stats['skips']++;
                         Expect::$expectMessage['skip'][] = $this->skipRemainingReason;
@@ -1709,7 +1761,7 @@ class TestsSuite implements OutputStates
                         $test['state'] = 'skip';
                         $this->stats['skips']++;
                         Expect::$expectMessage['skip'][] = $environmentSkip;
-                    } else if ($this->isSkippableCauseFailed($test) === true) {
+                    } else if ($testPhase !== 'teardown' && $this->isSkippableCauseFailed($test) === true) {
                         $test['state'] = 'skipped';
                         $this->stats['skippeds']++;
                     } else if ($this->isTodoable($test) === true) {
@@ -1760,6 +1812,9 @@ class TestsSuite implements OutputStates
                     $this->stats['assertions'] += Expect::getNbAssertions();
                     $this->stats['failures']++;
                     $this->failed = true;
+                    if (($test['phase'] ?? null) === 'setup') {
+                        $this->setupFailed = true;
+                    }
                 } finally {
                     // Reset structurel : aucune attache visuelle ne fuite d'un test
                     // à l'autre, quel que soit l'état (pass compris).
