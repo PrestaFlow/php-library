@@ -259,7 +259,7 @@ namespace PrestaFlow\Tests\Browser {
 
             $this->assertSame(2, self::hits('always-'.$key), 'une seule relance');
             $result = TestsSuite::$visualResults[0];
-            $this->assertSame('baseline', $result['status']);
+            $this->assertSame('incomplete', $result['status'], '1re capture incomplète : pas enregistrée comme référence');
             $this->assertSame([$this->url('/always.png?k='.$key)], $result['broken_images']);
             $this->assertTrue($result['broken_images_reload']['reloaded']);
             $this->assertStringStartsWith(CommonPage::IMAGES_WARNING_PREFIX.' : 1 en erreur après rechargement (always.png)', Expect::$latestWarning);
