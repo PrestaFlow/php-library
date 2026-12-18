@@ -69,6 +69,28 @@ $this->it('prices match the dump', function () use ($rows) {
   report.
 - One screenshot is taken per test, at the first soft mismatch.
 
+## Prepare the shop before a suite, restore it after
+
+`setup()` and `teardown()` take a scenario, like `scenario()`. Its tests run
+once around the suite, whatever the declaration order and the datasets:
+
+```php
+$this
+    ->setup(DisableLoginCaptcha::class)                     // first
+    ->it('the member price shows', function () { /* ... */ })
+    ->teardown(DisableLoginCaptcha::class, ['enable' => true]); // last
+```
+
+- The setup runs before every other test. If it fails, the tests of the
+  suite are `skipped`, even with `skipWhenFailed(false)`.
+- The teardown runs after every other test, always: after a failure, a
+  skipped suite or a failed setup.
+- `PRESTAFLOW_ONLY_TEST` (replaying one test) keeps the setup and the
+  teardown.
+- Their tests carry `phase` (`setup` or `teardown`) in the results.
+- A scenario reads its parameters in `steps()`: `getParam()` inside a test
+  sees the last parameters given to that scenario class.
+
 ## Run only some suite folders
 
 `prestaflow run <path>` runs every suite under `<path>`. To run only some of
